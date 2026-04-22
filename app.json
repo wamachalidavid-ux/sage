@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "2961d4c4-7b13-4d21-bddc-b733b470af69"
+      }
+    },
+    "android": {
+      "package": "com.wamachali.workspace"
+    },
+    "ios": {
+      "bundleIdentifier": "com.wamachali.workspace",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    }
+  }
+}

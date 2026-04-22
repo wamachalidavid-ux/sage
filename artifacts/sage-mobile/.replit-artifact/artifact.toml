@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "Sage - Mental Wellness"
+version = "1.0.0"
+id = "artifacts/sage-mobile"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 24338
+
+[services.development]
+run = "pnpm --filter @workspace/sage-mobile run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/sage-mobile", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/sage-mobile", "run", "serve" ]
+
+[services.env]
+PORT = "24338"
+BASE_PATH = "/"
