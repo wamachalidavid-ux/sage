@@ -44,6 +44,18 @@ function extractOpenAIText(payload: any): string {
   return parts.join("\n").trim();
 }
 
+function extractOpenRouterText(payload: any): string {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === "string" ? part.text : ""))
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -54,8 +66,9 @@ Deno.serve(async (req) => {
   }
 
   const openAiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!openAiKey) {
-    return json({ error: "Sage AI is not configured. Add OPENAI_API_KEY to Supabase Edge Function secrets." }, 503);
+  const openRouterKey = Deno.env.get("OPENROUTER_API_KEY");
+  if (!openAiKey && !openRouterKey) {
+    return json({ error: "Sage AI is not configured. Add OPENAI_API_KEY or OPENROUTER_API_KEY to Supabase Edge Function secrets." }, 503);
   }
 
   let body: { messages?: unknown };
@@ -70,7 +83,6 @@ Deno.serve(async (req) => {
     return json({ error: "No message provided." }, 400);
   }
 
-  const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
   const input = [
     {
       role: "system",
@@ -81,31 +93,66 @@ Deno.serve(async (req) => {
   ];
 
   try {
-    const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openAiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        input,
-        max_output_tokens: 450,
-      }),
-    });
+    if (openRouterKey) {
+      const model = Deno.env.get("SAGE_OPENROUTER_MODEL") ?? "openrouter/auto";
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: input,
+          max_tokens: 450,
+          temperature: 0.7,
+        }),
+      });
 
-    const data = await response.json();
-    if (!response.ok) {
-      const message = data?.error?.message ?? "Sage AI request failed.";
-      return json({ error: message }, response.status);
+      const data = await response.json();
+      if (!response.ok) {
+        const message = data?.error?.message ?? "Sage AI request failed.";
+        return json({ error: message }, response.status);
+      }
+
+      const reply = extractOpenRouterText(data);
+      if (!reply) {
+        return json({ error: "Sage returned an empty response." }, 502);
+      }
+
+      return json({ reply, provider: "openrouter", model: data?.model ?? model });
     }
 
-    const reply = extractOpenAIText(data);
-    if (!reply) {
-      return json({ error: "Sage returned an empty response." }, 502);
+    if (openAiKey) {
+      const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
+      const response = await fetch("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openAiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          input,
+          max_output_tokens: 450,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        const message = data?.error?.message ?? "Sage AI request failed.";
+        return json({ error: message }, response.status);
+      }
+
+      const reply = extractOpenAIText(data);
+      if (!reply) {
+        return json({ error: "Sage returned an empty response." }, 502);
+      }
+
+      return json({ reply, provider: "openai", model });
     }
 
-    return json({ reply });
+    return json({ error: "Sage AI is not configured." }, 503);
   } catch {
     return json({ error: "Sage AI is temporarily unavailable." }, 502);
   }
