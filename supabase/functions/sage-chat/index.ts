@@ -9,13 +9,11 @@ type ChatMessage = {
   content: string;
 };
 
-function fallbackReplyFromMessages(messages: ChatMessage[]): string {
+function localSageReplyFromMessages(messages: ChatMessage[]): string {
   const latest = messages.filter((message) => message.role === "user").at(-1)?.content.toLowerCase() ?? "";
-  const opener =
-    "I'm here with a gentle support-mode reply right now while the live AI service settles.";
 
   if (latest.includes("sleep")) {
-    return `${opener}\n\nFor tonight, try one slow breath in, then a longer breath out. Let your shoulders drop and name one thought that can wait until morning.`;
+    return "For tonight, try one slow breath in and a longer breath out. Let your shoulders soften, unclench your jaw, and choose one thought that can wait until morning.";
   }
 
   if (
@@ -24,14 +22,22 @@ function fallbackReplyFromMessages(messages: ChatMessage[]): string {
     latest.includes("overwhelmed") ||
     latest.includes("stress")
   ) {
-    return `${opener}\n\nPause and look around you. Name five things you can see, four you can feel, three you can hear, and then take one unhurried breath.`;
+    return "You sound really overloaded right now. Pause and name five things you can see, four you can feel, and three you can hear. Then take one slow breath and ask yourself what needs attention first, not everything at once.";
   }
 
   if (latest.includes("motivat") || latest.includes("stuck")) {
-    return `${opener}\n\nLet us shrink the next step. Pick one action that takes under five minutes, finish only that, and let that be enough for now.`;
+    return "Let’s make the next step smaller. Pick one action that takes under five minutes, finish only that, and let that be enough to restart your momentum.";
   }
 
-  return `${opener}\n\nWhat feels heaviest in this moment, and what would feel 10% gentler before the next hour ends?`;
+  return "What feels heaviest in this moment, and what would make the next hour feel even slightly gentler or more manageable?";
+}
+
+async function readJsonSafe(response: Response): Promise<any> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
 }
 
 function json(body: unknown, status = 200): Response {
@@ -81,6 +87,71 @@ function extractOpenRouterText(payload: any): string {
   return "";
 }
 
+async function requestOpenRouterReply(
+  apiKey: string,
+  messages: Array<{ role: string; content: string }>,
+): Promise<{ reply: string; model: string } | null> {
+  const configured = Deno.env.get("SAGE_OPENROUTER_MODEL")?.trim();
+  const models = [
+    configured || "openrouter/auto",
+    "mistralai/mistral-7b-instruct-v0.1",
+    "meta-llama/llama-3.1-8b-instruct",
+  ].filter((value, index, array) => !!value && array.indexOf(value) === index);
+
+  for (const model of models) {
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: 450,
+        temperature: 0.7,
+      }),
+    });
+
+    const data = await readJsonSafe(response);
+    if (!response.ok) continue;
+
+    const reply = extractOpenRouterText(data);
+    if (reply) {
+      return { reply, model: data?.model ?? model };
+    }
+  }
+
+  return null;
+}
+
+async function requestOpenAiReply(
+  apiKey: string,
+  input: Array<{ role: string; content: string }>,
+): Promise<{ reply: string; model: string } | null> {
+  const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      input,
+      max_output_tokens: 450,
+    }),
+  });
+
+  const data = await readJsonSafe(response);
+  if (!response.ok) return null;
+
+  const reply = extractOpenAIText(data);
+  if (!reply) return null;
+
+  return { reply, model };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -107,8 +178,8 @@ Deno.serve(async (req) => {
 
   if (!openAiKey && !openRouterKey) {
     return json({
-      reply: fallbackReplyFromMessages(messages),
-      provider: "fallback",
+      reply: localSageReplyFromMessages(messages),
+      provider: "local",
       reason: "missing_provider_key",
     });
   }
@@ -124,79 +195,28 @@ Deno.serve(async (req) => {
 
   try {
     if (openRouterKey) {
-      const model = Deno.env.get("SAGE_OPENROUTER_MODEL") ?? "openrouter/auto";
-      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openRouterKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          messages: input,
-          max_tokens: 450,
-          temperature: 0.7,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        return json({
-          reply: fallbackReplyFromMessages(messages),
-          provider: "fallback",
-          reason: data?.error?.message ?? "openrouter_error",
-        });
+      const result = await requestOpenRouterReply(openRouterKey, input);
+      if (result) {
+        return json({ reply: result.reply, provider: "openrouter", model: result.model });
       }
-
-      const reply = extractOpenRouterText(data);
-      if (!reply) {
-        return json({ error: "Sage returned an empty response." }, 502);
-      }
-
-      return json({ reply, provider: "openrouter", model: data?.model ?? model });
     }
 
     if (openAiKey) {
-      const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
-      const response = await fetch("https://api.openai.com/v1/responses", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openAiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          input,
-          max_output_tokens: 450,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        return json({
-          reply: fallbackReplyFromMessages(messages),
-          provider: "fallback",
-          reason: data?.error?.message ?? "openai_error",
-        });
+      const result = await requestOpenAiReply(openAiKey, input);
+      if (result) {
+        return json({ reply: result.reply, provider: "openai", model: result.model });
       }
-
-      const reply = extractOpenAIText(data);
-      if (!reply) {
-        return json({ error: "Sage returned an empty response." }, 502);
-      }
-
-      return json({ reply, provider: "openai", model });
     }
 
     return json({
-      reply: fallbackReplyFromMessages(messages),
-      provider: "fallback",
-      reason: "not_configured",
+      reply: localSageReplyFromMessages(messages),
+      provider: "local",
+      reason: "all_providers_unavailable",
     });
   } catch {
     return json({
-      reply: fallbackReplyFromMessages(messages),
-      provider: "fallback",
+      reply: localSageReplyFromMessages(messages),
+      provider: "local",
       reason: "temporary_unavailable",
     });
   }
