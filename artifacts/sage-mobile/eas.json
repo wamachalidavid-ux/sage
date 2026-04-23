@@ -5,7 +5,6 @@
   "build": {
     "preview": {
       "env": {
-        "EXPO_PUBLIC_API_BASE": "",
         "EXPO_PUBLIC_SUPABASE_URL": "https://gznuuackzfeosoebluxh.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_82fLtuct1AGgDun2D93j6A_0T2YMtsi"
       },
