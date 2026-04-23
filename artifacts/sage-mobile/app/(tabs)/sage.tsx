@@ -61,16 +61,17 @@ function apiUrl(path: string): string {
 
 function fallbackSageReply(text: string): string {
   const lower = text.toLowerCase();
+  const opener = "I'm using on-device support mode right now, so I can respond without the Replit backend.";
   if (lower.includes("sleep")) {
-    return "I may be offline right now, but I am still with you. For sleep, try this: place one hand on your chest, breathe out longer than you breathe in, and name three things you can let wait until tomorrow.";
+    return `${opener}\n\nFor sleep, try this: place one hand on your chest, breathe out longer than you breathe in, and name three things you can let wait until tomorrow.`;
   }
   if (lower.includes("anxious") || lower.includes("overwhelm") || lower.includes("stress")) {
-    return "I may be offline right now, but here is a grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.";
+    return `${opener}\n\nHere is a grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.`;
   }
   if (lower.includes("motivat") || lower.includes("stuck")) {
-    return "I may be offline right now, but let us make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.";
+    return `${opener}\n\nLet us make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.`;
   }
-  return "I may be offline right now, but I can still offer a gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?";
+  return `${opener}\n\nA gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?`;
 }
 
 // ─── Animated typing dots ─────────────────────────────────────────────────────
@@ -276,7 +277,10 @@ export default function SageScreen() {
         }));
 
       const url = apiUrl("/api/chat");
-      if (!url) throw new Error("Sage is not configured yet.");
+      if (!url) {
+        addChatMessage("sage", fallbackSageReply(text));
+        return;
+      }
 
       const res = await fetch(url, {
         method:  "POST",

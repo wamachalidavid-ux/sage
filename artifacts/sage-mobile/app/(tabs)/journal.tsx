@@ -91,14 +91,16 @@ function AudioPlaybackModal({
       if (!entry.isLocal && supabaseConfigured && uri) {
         uri = await getSignedAudioUrl(uri);
       }
-      const { sound: s } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false });
+      const { sound: s } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false, volume: 1 });
       s.setOnPlaybackStatusUpdate((st: AVPlaybackStatus) => {
         if (!st.isLoaded) return;
         setPositionMs(st.positionMillis);
         setDurationMs(st.durationMillis ?? 0);
         setIsPlaying(st.isPlaying);
         if (st.didJustFinish) {
-          s.setPositionAsync(0);
+          s.pauseAsync().catch(() => {});
+          s.setPositionAsync(0).catch(() => {});
+          setPositionMs(0);
           setIsPlaying(false);
         }
         if ((st as any).error) {
@@ -206,6 +208,42 @@ function AudioPlaybackModal({
   );
 }
 
+function TextEntryModal({
+  entry,
+  onClose,
+  colors,
+}: {
+  entry: JournalEntry;
+  onClose: () => void;
+  colors: ColorTokens;
+}) {
+  const date = new Date(entry.createdAt).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+  return (
+    <View style={[mpStyles.overlay, { backgroundColor: colors.background }]}>
+      <View style={mpStyles.header}>
+        <Pressable onPress={onClose} hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
+          <Feather name="x" size={22} color={colors.mutedForeground} />
+        </Pressable>
+      </View>
+      <ScrollView contentContainerStyle={mpStyles.textBody} showsVerticalScrollIndicator={false}>
+        <View style={[mpStyles.iconCircle, { backgroundColor: colors.primary + "20" }]}>
+          <Feather name="book-open" size={32} color={colors.primary} />
+        </View>
+        <Text style={[mpStyles.title, { color: colors.foreground, fontFamily: "Inter_700Bold" }]}>
+          {entry.title || "Journal Entry"}
+        </Text>
+        <Text style={[mpStyles.meta, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+          {date}
+        </Text>
+        <Text style={[mpStyles.entryText, { color: colors.foreground, fontFamily: "Inter_400Regular" }]}>
+          {entry.body || "No written content."}
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}
+
 const mpStyles = StyleSheet.create({
   overlay: { flex: 1, paddingHorizontal: 24, paddingTop: 60 },
   header: { alignItems: "flex-end", marginBottom: 8 },
@@ -221,6 +259,8 @@ const mpStyles = StyleSheet.create({
   timeTxt: { fontSize: 12 },
   loadTxt: { fontSize: 14, marginTop: 16 },
   error: { fontSize: 13, textAlign: "center", marginTop: 8 },
+  textBody: { alignItems: "center", gap: 14, paddingTop: 16, paddingBottom: 48 },
+  entryText: { width: "100%", fontSize: 15, lineHeight: 24, marginTop: 12 },
 });
 
 function EntryCard({
@@ -228,11 +268,13 @@ function EntryCard({
   colors,
   onDelete,
   onPlayAudio,
+  onOpenText,
 }: {
   entry: JournalEntry;
   colors: ColorTokens;
   onDelete: (id: string) => void;
   onPlayAudio: (entry: JournalEntry) => void;
+  onOpenText: (entry: JournalEntry) => void;
 }) {
   const isAudio = entry.type === "audio";
   const monthDay = new Date(entry.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -250,8 +292,8 @@ function EntryCard({
 
   return (
     <Pressable
-      onPress={isAudio ? () => onPlayAudio(entry) : undefined}
-      style={({ pressed }) => [styles.card, { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed && isAudio ? 0.85 : 1 }]}
+      onPress={isAudio ? () => onPlayAudio(entry) : () => onOpenText(entry)}
+      style={({ pressed }) => [styles.card, { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed ? 0.85 : 1 }]}
     >
       <View style={styles.cardHeader}>
         <View style={styles.cardLeft}>
@@ -317,6 +359,7 @@ export default function JournalScreen() {
   const [scrubberWidth, setScrubberWidth] = useState(0);
 
   const [playingEntry, setPlayingEntry] = useState<JournalEntry | null>(null);
+  const [readingEntry, setReadingEntry] = useState<JournalEntry | null>(null);
 
   const [userId, setUserId] = useState<string | null>(null);
 
@@ -437,7 +480,7 @@ export default function JournalScreen() {
       setRecordingUri(uri);
       setAudioState("preview");
       if (uri) {
-        const { sound } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false });
+        const { sound } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false, volume: 1 });
         previewSoundRef.current = sound;
         sound.setOnPlaybackStatusUpdate((st: AVPlaybackStatus) => {
           if (!st.isLoaded) return;
@@ -445,7 +488,9 @@ export default function JournalScreen() {
           setPreviewDurationMs(st.durationMillis ?? 0);
           setPreviewPlaying(st.isPlaying);
           if (st.didJustFinish) {
-            sound.setPositionAsync(0);
+            sound.pauseAsync().catch(() => {});
+            sound.setPositionAsync(0).catch(() => {});
+            setPreviewPositionMs(0);
             setPreviewPlaying(false);
           }
         });
@@ -560,7 +605,15 @@ export default function JournalScreen() {
         />
       )}
 
-      {!playingEntry && (
+      {readingEntry && (
+        <TextEntryModal
+          entry={readingEntry}
+          onClose={() => setReadingEntry(null)}
+          colors={colors}
+        />
+      )}
+
+      {!playingEntry && !readingEntry && (
         <>
           <View style={[styles.header, { paddingTop: topPad + 16 }]}>
             <Text style={[styles.screenTitle, { color: colors.foreground, fontFamily: "Inter_700Bold" }]}>Journal</Text>
@@ -584,7 +637,7 @@ export default function JournalScreen() {
               data={journalEntries}
               keyExtractor={(item) => item.id}
               renderItem={({ item }) => (
-                <EntryCard entry={item} colors={colors} onDelete={handleDelete} onPlayAudio={setPlayingEntry} />
+                <EntryCard entry={item} colors={colors} onDelete={handleDelete} onPlayAudio={setPlayingEntry} onOpenText={setReadingEntry} />
               )}
               contentContainerStyle={[styles.list, { paddingBottom: 48 }]}
               showsVerticalScrollIndicator={false}

@@ -16,8 +16,6 @@ import { MOOD_OPTIONS, MOOD_QUOTES, MoodKey } from "@/constants/moodQuotes";
 import { useSage } from "@/context/SageContext";
 import { useColors } from "@/hooks/useColors";
 
-const GOLD = "#c9a45d";
-
 const MOOD_LABELS: Record<number, string> = {
   1: "Terrible",
   2: "Very Bad",
@@ -180,8 +178,10 @@ export default function CheckInScreen() {
           </Text>
         </View>
 
-        <View style={[styles.quoteSection, { backgroundColor: "#07070f", borderColor: colors.border }]}>
-          <Text style={styles.quoteSectionTitle}>Daily Quote</Text>
+        <View style={[styles.quoteSection, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.quoteSectionTitle, { color: colors.foreground, fontFamily: "Inter_700Bold" }]}>
+            For this mood
+          </Text>
           <View style={styles.moodGrid}>
             {MOOD_OPTIONS.map((item) => {
               const active = item.key === selectedMoodKey;
@@ -191,30 +191,40 @@ export default function CheckInScreen() {
                   onPress={() => setMoodFromTile(item.key)}
                   style={({ pressed }) => [
                     styles.moodTile,
+                    {
+                      backgroundColor: active ? colors.primary + "18" : colors.muted,
+                      borderColor: active ? colors.primary : colors.border,
+                      shadowColor: colors.primary,
+                    },
                     active && styles.moodTileActive,
                     { opacity: pressed ? 0.78 : 1 },
                   ]}
                 >
                   <Text style={styles.tileEmoji}>{item.emoji}</Text>
-                  <Text style={[styles.tileLabel, active && styles.tileLabelActive]}>{item.label}</Text>
+                  <Text style={[
+                    styles.tileLabel,
+                    { color: active ? colors.primary : colors.mutedForeground, fontFamily: "Inter_600SemiBold" },
+                  ]}>
+                    {item.label}
+                  </Text>
                 </Pressable>
               );
             })}
           </View>
 
-          <View style={styles.quoteCard}>
-            <Text style={styles.quoteMark}>"</Text>
-            <Text style={styles.quoteText}>{quote.quote}</Text>
-            <Text style={styles.author}>- {quote.author}</Text>
+          <View style={[styles.quoteCard, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+            <Text style={[styles.quoteMark, { color: colors.primary + "18" }]}>"</Text>
+            <Text style={[styles.quoteText, { color: colors.foreground }]}>{quote.quote}</Text>
+            <Text style={[styles.author, { color: colors.primary, fontFamily: "Inter_600SemiBold" }]}>- {quote.author}</Text>
 
-            <View style={styles.reflectCard}>
-              <Text style={styles.reflectLabel}>Reflect</Text>
-              <Text style={styles.prompt}>{quote.prompt}</Text>
+            <View style={[styles.reflectCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.reflectLabel, { color: colors.primary, fontFamily: "Inter_600SemiBold" }]}>Reflect</Text>
+              <Text style={[styles.prompt, { color: colors.foreground }]}>{quote.prompt}</Text>
             </View>
 
             <Pressable onPress={newQuote} style={({ pressed }) => [styles.newQuoteButton, { opacity: pressed ? 0.7 : 1 }]}>
-              <Feather name="refresh-cw" size={15} color={GOLD} />
-              <Text style={styles.newQuoteText}>New quote</Text>
+              <Feather name="refresh-cw" size={15} color={colors.primary} />
+              <Text style={[styles.newQuoteText, { color: colors.primary, fontFamily: "Inter_600SemiBold" }]}>New quote</Text>
             </Pressable>
           </View>
         </View>
@@ -308,9 +318,7 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   quoteSectionTitle: {
-    color: "rgba(244,240,234,0.82)",
     fontSize: 15,
-    fontFamily: "Inter_700Bold",
   },
   moodGrid: {
     flexDirection: "row",
@@ -324,28 +332,20 @@ const styles = StyleSheet.create({
     aspectRatio: 1,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.08)",
-    backgroundColor: "#101018",
     alignItems: "center",
     justifyContent: "center",
     gap: 7,
   },
   moodTileActive: {
-    borderColor: "rgba(201,164,93,0.75)",
-    backgroundColor: "rgba(201,164,93,0.09)",
-    shadowColor: GOLD,
     shadowOpacity: 0.3,
     shadowRadius: 16,
     elevation: 5,
   },
   tileEmoji: { fontSize: 24 },
-  tileLabel: { color: "rgba(244,240,234,0.42)", fontSize: 11, fontFamily: "Inter_600SemiBold" },
-  tileLabelActive: { color: "#f4f0ea" },
+  tileLabel: { fontSize: 11 },
   quoteCard: {
     borderRadius: 24,
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.1)",
-    backgroundColor: "#111118",
     paddingHorizontal: 22,
     paddingTop: 26,
     paddingBottom: 20,
@@ -355,42 +355,35 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 14,
     left: 20,
-    color: "rgba(255,255,255,0.05)",
     fontSize: 70,
     fontFamily: "serif",
   },
   quoteText: {
-    color: "#f4f0ea",
     fontSize: 22,
     lineHeight: 34,
     fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
   },
   author: {
-    color: GOLD,
     fontSize: 11,
     letterSpacing: 3,
     textTransform: "uppercase",
-    fontFamily: "Inter_600SemiBold",
   },
   reflectCard: {
     marginTop: 4,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "rgba(201,164,93,0.13)",
-    backgroundColor: "#191510",
     padding: 16,
     gap: 8,
   },
-  reflectLabel: { color: GOLD, fontSize: 13, fontFamily: "Inter_600SemiBold" },
+  reflectLabel: { fontSize: 13 },
   prompt: {
-    color: "rgba(244,240,234,0.78)",
     fontSize: 14,
     lineHeight: 22,
     fontStyle: "italic",
     fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
   },
   newQuoteButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, alignSelf: "flex-start" },
-  newQuoteText: { color: "rgba(201,164,93,0.8)", fontSize: 14, fontFamily: "Inter_600SemiBold" },
+  newQuoteText: { fontSize: 14 },
   noteLabel: { fontSize: 14 },
   noteInput: {
     borderWidth: 1,

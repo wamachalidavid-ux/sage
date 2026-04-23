@@ -12,11 +12,30 @@ export async function startRecording(): Promise<Audio.Recording> {
   await Audio.setAudioModeAsync({
     allowsRecordingIOS: true,
     playsInSilentModeIOS: true,
+    shouldDuckAndroid: false,
+    playThroughEarpieceAndroid: false,
   });
-  const { recording } = await Audio.Recording.createAsync({
+  const recordingOptions: Audio.RecordingOptions = {
     ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+    android: {
+      ...Audio.RecordingOptionsPresets.HIGH_QUALITY.android,
+      sampleRate: 48000,
+      numberOfChannels: 1,
+      bitRate: 192000,
+    },
+    ios: {
+      ...Audio.RecordingOptionsPresets.HIGH_QUALITY.ios,
+      sampleRate: 48000,
+      numberOfChannels: 1,
+      bitRate: 192000,
+    },
+    web: {
+      ...Audio.RecordingOptionsPresets.HIGH_QUALITY.web,
+      bitsPerSecond: 192000,
+    },
     isMeteringEnabled: true,
-  });
+  };
+  const { recording } = await Audio.Recording.createAsync(recordingOptions);
   return recording;
 }
 

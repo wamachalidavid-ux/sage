@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import GlowOrb from "@/components/GlowOrb";
 import {
   Animated,
+  KeyboardAvoidingView,
   PanResponder,
   Platform,
   Pressable,
@@ -697,6 +698,7 @@ export default function SleepScreen() {
   const natureSectionLayout = useRef<{ y: number; height: number } | null>(null);
   const musicSectionLayout  = useRef<{ y: number; height: number } | null>(null);
   const scrollOffsetY = useRef(0);
+  const scrollRef = useRef<ScrollView>(null);
   const activeSoundsRef = useRef<Set<SoundId>>(new Set());
   const [orbCenterY, setOrbCenterY] = useState(300);
 
@@ -1049,17 +1051,28 @@ export default function SleepScreen() {
     return `${m}:${String(s).padStart(2, "0")}`;
   }
 
+  function keepPromptVisible() {
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 220);
+  }
+
   return (
-    <View style={[styles.screenWrapper, { backgroundColor: colors.background }]}>
+    <KeyboardAvoidingView
+      style={[styles.screenWrapper, { backgroundColor: colors.background }]}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 18}
+    >
       <GlowOrb color={colors.primary} visible={activeSounds.size > 0} centerY={orbCenterY} />
       <ScrollView
+        ref={scrollRef}
         style={styles.screen}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: topPad + 16, paddingBottom: bottomPad + 24 },
+          { paddingTop: topPad + 16, paddingBottom: bottomPad + 120 },
         ]}
         showsVerticalScrollIndicator={false}
+        keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
         scrollEventThrottle={16}
         onScroll={(e) => {
           scrollOffsetY.current = e.nativeEvent.contentOffset.y;
@@ -1329,7 +1342,7 @@ export default function SleepScreen() {
             <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
               Wind down your mind. Answers are saved to your journal.
             </Text>
-            {SLEEP_PROMPTS.map((p) => (
+            {SLEEP_PROMPTS.map((p, index) => (
               <View key={p.key} style={styles.promptRow}>
                 <Text style={[styles.promptLabel, { color: colors.foreground, fontFamily: "Inter_500Medium" }]}>
                   {p.label}
@@ -1348,6 +1361,7 @@ export default function SleepScreen() {
                   placeholder={p.placeholder}
                   placeholderTextColor={colors.mutedForeground}
                   value={preSleepForm[p.key as keyof typeof preSleepForm]}
+                  onFocus={index >= SLEEP_PROMPTS.length - 2 ? keepPromptVisible : undefined}
                   onChangeText={(v) => setPreSleepForm((f) => ({ ...f, [p.key]: v }))}
                   multiline
                   textAlignVertical="top"
@@ -1375,7 +1389,7 @@ export default function SleepScreen() {
             <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
               Greet your morning. Answers are saved to your journal.
             </Text>
-            {AFTER_SLEEP_PROMPTS.map((p) => (
+            {AFTER_SLEEP_PROMPTS.map((p, index) => (
               <View key={p.key} style={styles.promptRow}>
                 <Text style={[styles.promptLabel, { color: colors.foreground, fontFamily: "Inter_500Medium" }]}>
                   {p.label}
@@ -1394,6 +1408,7 @@ export default function SleepScreen() {
                   placeholder={p.placeholder}
                   placeholderTextColor={colors.mutedForeground}
                   value={afterSleepForm[p.key as keyof typeof afterSleepForm]}
+                  onFocus={index >= AFTER_SLEEP_PROMPTS.length - 2 ? keepPromptVisible : undefined}
                   onChangeText={(v) => setAfterSleepForm((f) => ({ ...f, [p.key]: v }))}
                   multiline
                   textAlignVertical="top"
@@ -1416,7 +1431,7 @@ export default function SleepScreen() {
         )}
       </View>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
