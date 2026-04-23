@@ -10,7 +10,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -18,7 +17,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSage, ChatMessage } from "@/context/SageContext";
-import { supabase, supabaseConfigured } from "@/lib/supabase";
+import { supabaseConfigured, supabaseKey, supabaseUrl } from "@/lib/supabase";
 
 const ACCENT = "#63D2AA";
 const BG_TOP  = "#080810";
@@ -62,16 +61,19 @@ function apiUrl(path: string): string {
 
 async function requestSageReply(messages: { role: "user" | "assistant"; content: string }[], signal: AbortSignal): Promise<string> {
   if (supabaseConfigured) {
-    const { data, error } = await supabase.functions.invoke("sage-chat", {
-      body: { messages },
+    const res = await fetch(`${supabaseUrl}/functions/v1/sage-chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+      },
+      body: JSON.stringify({ messages }),
+      signal,
     });
 
-    if (error) {
-      if (error.message?.includes("non-2xx") || error.message?.includes("FunctionsHttpError")) {
-        return "";
-      }
-      throw new Error(error.message);
-    }
+    const data = await res.json() as { reply?: string; error?: string };
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
     const reply = typeof data?.reply === "string" ? data.reply.trim() : "";
     if (reply) return reply;
     throw new Error("Sage returned an empty response.");
@@ -95,17 +97,16 @@ async function requestSageReply(messages: { role: "user" | "assistant"; content:
 
 function fallbackSageReply(text: string): string {
   const lower = text.toLowerCase();
-  const opener = "I'm using on-device support mode right now, so I can respond without the Replit backend.";
   if (lower.includes("sleep")) {
-    return `${opener}\n\nFor sleep, try this: place one hand on your chest, breathe out longer than you breathe in, and name three things you can let wait until tomorrow.`;
+    return "For sleep, place one hand on your chest, breathe out longer than you breathe in, and name three things that can wait until tomorrow.";
   }
   if (lower.includes("anxious") || lower.includes("overwhelm") || lower.includes("stress")) {
-    return `${opener}\n\nHere is a grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.`;
+    return "Try this grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.";
   }
   if (lower.includes("motivat") || lower.includes("stuck")) {
-    return `${opener}\n\nLet us make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.`;
+    return "Let’s make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.";
   }
-  return `${opener}\n\nA gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?`;
+  return "A gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?";
 }
 
 // ─── Animated typing dots ─────────────────────────────────────────────────────
@@ -320,14 +321,11 @@ export default function SageScreen() {
       const msg = e instanceof Error ? e.message : "";
       const isAborted = msg === "Aborted" || msg.includes("aborted") || msg.includes("AbortError");
       const isNetwork = msg.includes("Network") || msg.includes("Failed to fetch") || msg.includes("fetch");
-      const isFunctionHttp = msg.includes("non-2xx") || msg.includes("FunctionsHttpError");
       setError(
         isAborted
           ? "Taking a bit longer than usual — please try again."
           : isNetwork
           ? "Can't reach Sage right now. Check your connection and try again."
-          : isFunctionHttp
-          ? ""
           : msg || "Something interrupted our connection. Want to try again?"
       );
       addChatMessage("sage", fallbackSageReply(text));

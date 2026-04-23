@@ -1,21 +1,21 @@
 import { createClient } from "@supabase/supabase-js";
 
-const url = process.env.EXPO_PUBLIC_SUPABASE_URL ?? "";
-const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? "";
-const keyLooksPublic = key.startsWith("eyJ") || key.startsWith("sb_publishable_");
+export const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? "";
+export const supabaseKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? "";
+const keyLooksPublic = supabaseKey.startsWith("eyJ") || supabaseKey.startsWith("sb_publishable_");
 
 // Startup ENV check — values are never printed, only presence
 console.log("[Sage ENV CHECK]", {
-  supabaseUrl: !!url && url.startsWith("https://"),
-  supabaseKey: !!key && keyLooksPublic,
+  supabaseUrl: !!supabaseUrl && supabaseUrl.startsWith("https://"),
+  supabaseKey: !!supabaseKey && keyLooksPublic,
 });
 
 export const supabaseConfigured =
-  url.startsWith("https://") && keyLooksPublic;
+  supabaseUrl.startsWith("https://") && keyLooksPublic;
 
-const safeUrl = supabaseConfigured ? url : "https://placeholder.supabase.co";
+const safeUrl = supabaseConfigured ? supabaseUrl : "https://placeholder.supabase.co";
 const safeKey = supabaseConfigured
-  ? key
+  ? supabaseKey
   : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwbGFjZWhvbGRlciJ9.placeholder";
 
 export const supabase = createClient(safeUrl, safeKey);

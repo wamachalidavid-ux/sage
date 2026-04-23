@@ -6,7 +6,7 @@
     "preview": {
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://gznuuackzfeosoebluxh.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_82fLtuct1AGgDun2D93j6A_0T2YMtsi"
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imd6bnV1YWNremZlb3NvZWJsdXhoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY4OTIyMDYsImV4cCI6MjA5MjQ2ODIwNn0.p5Wg-7-GxSgQCbmykwzwmbIOz5WRWZdpmdU9Ju9HMdA"
       },
       "android": {
         "buildType": "apk"
