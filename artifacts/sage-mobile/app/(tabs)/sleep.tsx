@@ -26,7 +26,7 @@ const HALF_CYCLE = BREATH_CYCLE_MS / 2;
 // ─── Sound definitions ───────────────────────────────────────────────────────
 type SoundId =
   | "rain" | "ocean" | "whitenoise" | "birds" | "thunder" | "fire"
-  | "piano" | "violin" | "flute" | "harp" | "cello" | "guitar";
+  | "piano" | "flute" | "harp" | "guitar";
 
 const NATURE: { id: SoundId; label: string; emoji: string }[] = [
   { id: "rain",       label: "Rain",          emoji: "🌧" },
@@ -38,10 +38,8 @@ const NATURE: { id: SoundId; label: string; emoji: string }[] = [
 ];
 const MUSIC: { id: SoundId; label: string; emoji: string }[] = [
   { id: "piano",  label: "Piano",   emoji: "🎹" },
-  { id: "violin", label: "Violin",  emoji: "🎻" },
   { id: "flute",  label: "Flute",   emoji: "🪈" },
   { id: "harp",   label: "Harp",    emoji: "🎶" },
-  { id: "cello",  label: "Cello",   emoji: "🎵" },
   { id: "guitar", label: "Guitar",  emoji: "🎸" },
 ];
 
@@ -57,10 +55,8 @@ const NATIVE_ASSETS: Record<SoundId, any> = {
   thunder:    require("../../assets/sounds/thunder.mp3"),
   fire:       require("../../assets/sounds/fire.mp3"),
   piano:      require("../../assets/sounds/piano.mp3"),
-  violin:     require("../../assets/sounds/violin.mp3"),
   flute:      require("../../assets/sounds/flute.mp3"),
   harp:       require("../../assets/sounds/harp.mp3"),
-  cello:      require("../../assets/sounds/cello.mp3"),
   guitar:     require("../../assets/sounds/guitar.mp3"),
 };
 
@@ -151,9 +147,6 @@ const PENTA       = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.2
 const PIANO_MELODY = [0, 2, 4, 5, 4, 2, 4, 5, 4, 2, 0, 1, 2, 4, 2, 0];
 const PIANO_DUR    = [0.45, 0.35, 0.40, 0.65, 0.40, 0.35, 0.35, 0.60, 0.45, 0.40, 0.50, 0.35, 0.40, 0.50, 0.40, 0.90];
 const PIANO_GAP    = 0.12;
-const VLN_FREQS    = [392.0, 440.0, 493.88, 587.33]; // G4 A4 B4 D5 — clear 4-note violin ostinato
-const VLN_MELODY   = [0, 1, 2, 3];
-const VLN_DUR      = [2.0, 2.0, 2.0, 2.0];
 
 interface SoundHandle {
   gainNode: GainNode;
@@ -308,49 +301,6 @@ function buildSound(ctx: AudioContext, id: SoundId, dest: AudioNode): SoundHandl
         clearTimeout(timer);
         gainNode.gain.linearRampToValueAtTime(0, ctx.currentTime + 1);
         setTimeout(() => gainNode.disconnect(), 1200);
-      },
-    };
-  }
-
-  if (id === "violin") {
-    gainNode.gain.setValueAtTime(1, ctx.currentTime);
-    let idx = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    function playNote() {
-      if (stopped) return;
-      const freq    = VLN_FREQS[VLN_MELODY[idx % VLN_MELODY.length]];
-      const dur     = VLN_DUR[idx % VLN_DUR.length];
-      const osc     = ctx.createOscillator();
-      const env     = ctx.createGain();
-      const vibLFO  = ctx.createOscillator();
-      const vibGain = ctx.createGain();
-      osc.type = "sawtooth";
-      osc.frequency.value = freq;
-      vibLFO.frequency.value = 5.2;
-      vibGain.gain.value = 6;
-      vibLFO.connect(vibGain);
-      vibGain.connect(osc.frequency);
-      env.gain.setValueAtTime(0, ctx.currentTime);
-      env.gain.linearRampToValueAtTime(0.09, ctx.currentTime + 0.25);
-      env.gain.setTargetAtTime(0.065, ctx.currentTime + 0.25, dur * 0.5);
-      env.gain.linearRampToValueAtTime(0, ctx.currentTime + dur);
-      osc.connect(env);
-      env.connect(gainNode);
-      osc.start(ctx.currentTime);
-      vibLFO.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + dur + 0.15);
-      vibLFO.stop(ctx.currentTime + dur + 0.15);
-      idx++;
-      timer = setTimeout(playNote, (dur - 0.1) * 1000);
-    }
-    playNote();
-    return {
-      gainNode,
-      cleanup: () => {
-        stopped = true;
-        clearTimeout(timer);
-        gainNode.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.2);
-        setTimeout(() => gainNode.disconnect(), 1400);
       },
     };
   }
@@ -529,45 +479,6 @@ function buildSound(ctx: AudioContext, id: SoundId, dest: AudioNode): SoundHandl
         stopped = true; clearTimeout(timer);
         gainNode.gain.linearRampToValueAtTime(0, ctx.currentTime + 1);
         setTimeout(() => gainNode.disconnect(), 1200);
-      },
-    };
-  }
-
-  if (id === "cello") {
-    gainNode.gain.setValueAtTime(1, ctx.currentTime);
-    const CELLO_FREQS = [65.41, 82.41, 98.0]; // C2 E2 G2 — deep warm 3-note cello ostinato
-    const CELLO_MEL   = [0, 1, 2];
-    const CELLO_DUR   = [3.5, 3.5, 3.5];
-    let idx = 0;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    function bow() {
-      if (stopped) return;
-      const freq = CELLO_FREQS[CELLO_MEL[idx % CELLO_MEL.length]];
-      const dur  = CELLO_DUR[idx % CELLO_DUR.length];
-      [1, 2, 3, 4].forEach((h) => {
-        const osc = ctx.createOscillator();
-        const env = ctx.createGain();
-        osc.type = "sawtooth";
-        osc.frequency.value = freq * h;
-        const peak = [0.07, 0.04, 0.025, 0.012][h - 1];
-        env.gain.setValueAtTime(0, ctx.currentTime);
-        env.gain.linearRampToValueAtTime(peak, ctx.currentTime + 0.35);
-        env.gain.setTargetAtTime(peak * 0.75, ctx.currentTime + 0.35, dur * 0.6);
-        env.gain.linearRampToValueAtTime(0, ctx.currentTime + dur);
-        osc.connect(env); env.connect(gainNode);
-        osc.start(ctx.currentTime); osc.stop(ctx.currentTime + dur + 0.2);
-      });
-      idx++;
-      timer = setTimeout(bow, (dur - 0.15) * 1000);
-    }
-    bow();
-    return {
-      gainNode,
-      cleanup: () => {
-        stopped = true; clearTimeout(timer);
-        gainNode.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.5);
-        setTimeout(() => gainNode.disconnect(), 1700);
       },
     };
   }
