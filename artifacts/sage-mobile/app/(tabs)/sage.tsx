@@ -66,7 +66,12 @@ async function requestSageReply(messages: { role: "user" | "assistant"; content:
       body: { messages },
     });
 
-    if (error) throw new Error(error.message);
+    if (error) {
+      if (error.message?.includes("non-2xx") || error.message?.includes("FunctionsHttpError")) {
+        return "";
+      }
+      throw new Error(error.message);
+    }
     const reply = typeof data?.reply === "string" ? data.reply.trim() : "";
     if (reply) return reply;
     throw new Error("Sage returned an empty response.");
@@ -315,11 +320,14 @@ export default function SageScreen() {
       const msg = e instanceof Error ? e.message : "";
       const isAborted = msg === "Aborted" || msg.includes("aborted") || msg.includes("AbortError");
       const isNetwork = msg.includes("Network") || msg.includes("Failed to fetch") || msg.includes("fetch");
+      const isFunctionHttp = msg.includes("non-2xx") || msg.includes("FunctionsHttpError");
       setError(
         isAborted
           ? "Taking a bit longer than usual — please try again."
           : isNetwork
           ? "Can't reach Sage right now. Check your connection and try again."
+          : isFunctionHttp
+          ? ""
           : msg || "Something interrupted our connection. Want to try again?"
       );
       addChatMessage("sage", fallbackSageReply(text));

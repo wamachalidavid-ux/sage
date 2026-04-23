@@ -9,6 +9,31 @@ type ChatMessage = {
   content: string;
 };
 
+function fallbackReplyFromMessages(messages: ChatMessage[]): string {
+  const latest = messages.filter((message) => message.role === "user").at(-1)?.content.toLowerCase() ?? "";
+  const opener =
+    "I'm here with a gentle support-mode reply right now while the live AI service settles.";
+
+  if (latest.includes("sleep")) {
+    return `${opener}\n\nFor tonight, try one slow breath in, then a longer breath out. Let your shoulders drop and name one thought that can wait until morning.`;
+  }
+
+  if (
+    latest.includes("anxious") ||
+    latest.includes("overwhelm") ||
+    latest.includes("overwhelmed") ||
+    latest.includes("stress")
+  ) {
+    return `${opener}\n\nPause and look around you. Name five things you can see, four you can feel, three you can hear, and then take one unhurried breath.`;
+  }
+
+  if (latest.includes("motivat") || latest.includes("stuck")) {
+    return `${opener}\n\nLet us shrink the next step. Pick one action that takes under five minutes, finish only that, and let that be enough for now.`;
+  }
+
+  return `${opener}\n\nWhat feels heaviest in this moment, and what would feel 10% gentler before the next hour ends?`;
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -67,9 +92,6 @@ Deno.serve(async (req) => {
 
   const openAiKey = Deno.env.get("OPENAI_API_KEY");
   const openRouterKey = Deno.env.get("OPENROUTER_API_KEY");
-  if (!openAiKey && !openRouterKey) {
-    return json({ error: "Sage AI is not configured. Add OPENAI_API_KEY or OPENROUTER_API_KEY to Supabase Edge Function secrets." }, 503);
-  }
 
   let body: { messages?: unknown };
   try {
@@ -81,6 +103,14 @@ Deno.serve(async (req) => {
   const messages = cleanMessages(body.messages);
   if (!messages.length) {
     return json({ error: "No message provided." }, 400);
+  }
+
+  if (!openAiKey && !openRouterKey) {
+    return json({
+      reply: fallbackReplyFromMessages(messages),
+      provider: "fallback",
+      reason: "missing_provider_key",
+    });
   }
 
   const input = [
@@ -111,8 +141,11 @@ Deno.serve(async (req) => {
 
       const data = await response.json();
       if (!response.ok) {
-        const message = data?.error?.message ?? "Sage AI request failed.";
-        return json({ error: message }, response.status);
+        return json({
+          reply: fallbackReplyFromMessages(messages),
+          provider: "fallback",
+          reason: data?.error?.message ?? "openrouter_error",
+        });
       }
 
       const reply = extractOpenRouterText(data);
@@ -140,8 +173,11 @@ Deno.serve(async (req) => {
 
       const data = await response.json();
       if (!response.ok) {
-        const message = data?.error?.message ?? "Sage AI request failed.";
-        return json({ error: message }, response.status);
+        return json({
+          reply: fallbackReplyFromMessages(messages),
+          provider: "fallback",
+          reason: data?.error?.message ?? "openai_error",
+        });
       }
 
       const reply = extractOpenAIText(data);
@@ -152,8 +188,16 @@ Deno.serve(async (req) => {
       return json({ reply, provider: "openai", model });
     }
 
-    return json({ error: "Sage AI is not configured." }, 503);
+    return json({
+      reply: fallbackReplyFromMessages(messages),
+      provider: "fallback",
+      reason: "not_configured",
+    });
   } catch {
-    return json({ error: "Sage AI is temporarily unavailable." }, 502);
+    return json({
+      reply: fallbackReplyFromMessages(messages),
+      provider: "fallback",
+      reason: "temporary_unavailable",
+    });
   }
 });
