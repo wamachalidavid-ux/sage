@@ -18,6 +18,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSage, ChatMessage } from "@/context/SageContext";
+import { supabase, supabaseConfigured } from "@/lib/supabase";
 
 const ACCENT = "#63D2AA";
 const BG_TOP  = "#080810";
@@ -57,6 +58,34 @@ function apiUrl(path: string): string {
     return `${base}${cleanPath.slice(4)}`;
   }
   return `${base}${cleanPath}`;
+}
+
+async function requestSageReply(messages: { role: "user" | "assistant"; content: string }[], signal: AbortSignal): Promise<string> {
+  if (supabaseConfigured) {
+    const { data, error } = await supabase.functions.invoke("sage-chat", {
+      body: { messages },
+    });
+
+    if (error) throw new Error(error.message);
+    const reply = typeof data?.reply === "string" ? data.reply.trim() : "";
+    if (reply) return reply;
+    throw new Error("Sage returned an empty response.");
+  }
+
+  const url = apiUrl("/api/chat");
+  if (!url) return "";
+
+  const res = await fetch(url, {
+    method:  "POST",
+    headers: { "Content-Type": "application/json" },
+    body:    JSON.stringify({ messages }),
+    signal,
+  });
+
+  const data = await res.json() as { reply?: string; error?: string };
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  if (data.error) throw new Error(data.error);
+  return data.reply?.trim() || "";
 }
 
 function fallbackSageReply(text: string): string {
@@ -276,24 +305,12 @@ export default function SageScreen() {
           content: m.content,
         }));
 
-      const url = apiUrl("/api/chat");
-      if (!url) {
+      const reply = await requestSageReply(history, controller.signal);
+      if (!reply) {
         addChatMessage("sage", fallbackSageReply(text));
         return;
       }
-
-      const res = await fetch(url, {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ messages: history }),
-        signal:  controller.signal,
-      });
-
-      const data = await res.json() as { reply?: string; error?: string };
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      if (data.error) throw new Error(data.error);
-
-      addChatMessage("sage", data.reply ?? "I'm here with you. Tell me more.");
+      addChatMessage("sage", reply);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
       const isAborted = msg === "Aborted" || msg.includes("aborted") || msg.includes("AbortError");

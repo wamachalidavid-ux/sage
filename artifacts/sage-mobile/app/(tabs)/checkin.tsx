@@ -55,11 +55,11 @@ export default function CheckInScreen() {
   const insets = useSafeAreaInsets();
   const { addMoodEntry, moodEntries } = useSage();
   const [mood, setMood] = useState(5);
+  const [selectedMoodKey, setSelectedMoodKey] = useState<MoodKey>("okay");
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState(false);
   const [quoteIndex, setQuoteIndex] = useState(0);
 
-  const selectedMoodKey = keyFromMood(mood);
   const quotes = MOOD_QUOTES[selectedMoodKey];
   const quote = quotes[quoteIndex % quotes.length];
   const moodColor = getMoodColor(mood, colors.primary, colors.destructive);
@@ -73,6 +73,7 @@ export default function CheckInScreen() {
     const option = MOOD_OPTIONS.find((item) => item.key === key);
     if (!option) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedMoodKey(key);
     setMood(option.score);
     setQuoteIndex(0);
   }
@@ -141,6 +142,7 @@ export default function CheckInScreen() {
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setMood(val);
+                setSelectedMoodKey(keyFromMood(val));
                 setQuoteIndex(0);
               }}
               style={[
@@ -182,7 +184,7 @@ export default function CheckInScreen() {
 
         <View style={[styles.quoteSection, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.quoteSectionTitle, { color: colors.foreground, fontFamily: "Inter_700Bold" }]}>
-            For this mood
+            My mood
           </Text>
           <View style={styles.moodGrid}>
             {MOOD_OPTIONS.map((item) => {
