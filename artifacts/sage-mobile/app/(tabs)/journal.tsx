@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Animated,
+  Easing,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -76,6 +77,7 @@ function AudioPlaybackModal({
   const [loadError, setLoadError] = useState("");
   const [scrubberWidth, setScrubberWidth] = useState(0);
   const audioPathRef = useRef(entry.audioPath ?? "");
+  const progressAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     loadAudio();
@@ -83,6 +85,25 @@ function AudioPlaybackModal({
       sound?.unloadAsync().catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    if (durationMs <= 0) {
+      progressAnim.setValue(0);
+      return;
+    }
+
+    progressAnim.stopAnimation();
+    const pct = Math.max(0, Math.min(1, positionMs / durationMs));
+    progressAnim.setValue(pct);
+    if (isPlaying) {
+      Animated.timing(progressAnim, {
+        toValue: 1,
+        duration: Math.max(0, durationMs - positionMs),
+        easing: Easing.linear,
+        useNativeDriver: false,
+      }).start();
+    }
+  }, [isPlaying, durationMs, positionMs, progressAnim]);
 
   async function loadAudio() {
     try {
@@ -100,6 +121,8 @@ function AudioPlaybackModal({
         if (st.didJustFinish) {
           s.pauseAsync().catch(() => {});
           s.setPositionAsync(0).catch(() => {});
+          progressAnim.stopAnimation();
+          progressAnim.setValue(0);
           setPositionMs(0);
           setIsPlaying(false);
         }
@@ -137,10 +160,12 @@ function AudioPlaybackModal({
   async function seek(x: number) {
     if (!sound || durationMs === 0 || scrubberWidth === 0) return;
     const pct = Math.max(0, Math.min(1, x / scrubberWidth));
+    progressAnim.setValue(pct);
     await sound.setPositionAsync(Math.floor(pct * durationMs));
   }
 
   const pct = durationMs > 0 ? positionMs / durationMs : 0;
+  const animatedPct = progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] });
   const totalSec = entry.durationSeconds ?? Math.floor(durationMs / 1000);
   const date = new Date(entry.createdAt).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   const time = new Date(entry.createdAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -186,7 +211,7 @@ function AudioPlaybackModal({
               style={[mpStyles.scrubberTrack, { backgroundColor: colors.muted }]}
               onLayout={(e) => setScrubberWidth(e.nativeEvent.layout.width)}
             >
-              <View style={[mpStyles.scrubberFill, { backgroundColor: colors.primary, width: `${pct * 100}%` as any }]} />
+              <Animated.View style={[mpStyles.scrubberFill, { backgroundColor: colors.primary, width: animatedPct }]} />
               <Pressable
                 style={StyleSheet.absoluteFill}
                 onPress={(e) => seek(e.nativeEvent.locationX)}

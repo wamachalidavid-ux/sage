@@ -124,12 +124,14 @@ export default function CheckInScreen() {
 
         <View style={[styles.moodDisplay, { borderColor: colors.border, backgroundColor: colors.card }]}>
           <Text style={[styles.moodEmoji]}>{MOOD_EMOJIS[mood]}</Text>
-          <Text style={[styles.moodNumber, { color: moodColor, fontFamily: "Inter_700Bold" }]}>
-            {mood}
-          </Text>
-          <Text style={[styles.moodLabel, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
-            {MOOD_LABELS[mood]}
-          </Text>
+          <View style={styles.moodSummary}>
+            <Text style={[styles.moodLabel, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+              {MOOD_LABELS[mood]}
+            </Text>
+            <Text style={[styles.moodNumber, { color: moodColor, fontFamily: "Inter_700Bold" }]}>
+              {mood}/10
+            </Text>
+          </View>
         </View>
 
         <View style={styles.sliderRow}>
@@ -270,9 +272,9 @@ export default function CheckInScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  content: { paddingHorizontal: 20, gap: 16 },
+  content: { paddingHorizontal: 18, gap: 10 },
   title: { fontSize: 28 },
-  subtitle: { fontSize: 14, marginTop: -8 },
+  subtitle: { fontSize: 13, marginTop: -8 },
   todayBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -283,22 +285,25 @@ const styles = StyleSheet.create({
   },
   todayText: { fontSize: 13, flex: 1 },
   moodDisplay: {
+    flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 28,
-    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
     borderWidth: 1,
-    gap: 6,
+    gap: 12,
   },
-  moodEmoji: { fontSize: 48 },
-  moodNumber: { fontSize: 42 },
+  moodSummary: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  moodEmoji: { fontSize: 31 },
+  moodNumber: { fontSize: 18 },
   moodLabel: { fontSize: 16 },
   sliderRow: {
     flexDirection: "row",
-    gap: 6,
+    gap: 5,
   },
   sliderButton: {
     flex: 1,
-    aspectRatio: 1,
+    height: 30,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: "center",
@@ -308,14 +313,14 @@ const styles = StyleSheet.create({
   extremes: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginTop: -10,
+    marginTop: -8,
   },
   extreme: { fontSize: 11 },
   quoteSection: {
     borderWidth: 1,
-    borderRadius: 18,
-    padding: 14,
-    gap: 16,
+    borderRadius: 14,
+    padding: 12,
+    gap: 10,
   },
   quoteSectionTitle: {
     fontSize: 15,
@@ -323,44 +328,44 @@ const styles = StyleSheet.create({
   moodGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 12,
+    gap: 8,
     justifyContent: "space-between",
   },
   moodTile: {
-    width: "21.5%",
-    minWidth: 66,
-    aspectRatio: 1,
-    borderRadius: 16,
+    width: "23%",
+    minWidth: 64,
+    height: 48,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: 7,
+    gap: 3,
   },
   moodTileActive: {
     shadowOpacity: 0.3,
     shadowRadius: 16,
     elevation: 5,
   },
-  tileEmoji: { fontSize: 24 },
-  tileLabel: { fontSize: 11 },
+  tileEmoji: { fontSize: 19 },
+  tileLabel: { fontSize: 10 },
   quoteCard: {
-    borderRadius: 24,
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 22,
-    paddingTop: 26,
-    paddingBottom: 20,
-    gap: 14,
+    paddingHorizontal: 15,
+    paddingTop: 16,
+    paddingBottom: 14,
+    gap: 10,
   },
   quoteMark: {
     position: "absolute",
-    top: 14,
-    left: 20,
-    fontSize: 70,
+    top: 6,
+    left: 14,
+    fontSize: 48,
     fontFamily: "serif",
   },
   quoteText: {
-    fontSize: 22,
-    lineHeight: 34,
+    fontSize: 18,
+    lineHeight: 27,
     fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
   },
   author: {
@@ -369,20 +374,20 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
   reflectCard: {
-    marginTop: 4,
-    borderRadius: 16,
+    marginTop: 2,
+    borderRadius: 12,
     borderWidth: 1,
-    padding: 16,
-    gap: 8,
+    padding: 12,
+    gap: 5,
   },
   reflectLabel: { fontSize: 13 },
   prompt: {
     fontSize: 14,
-    lineHeight: 22,
+    lineHeight: 20,
     fontStyle: "italic",
     fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
   },
-  newQuoteButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, alignSelf: "flex-start" },
+  newQuoteButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4, alignSelf: "flex-start" },
   newQuoteText: { fontSize: 14 },
   noteLabel: { fontSize: 14 },
   noteInput: {
@@ -390,14 +395,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 14,
     fontSize: 14,
-    minHeight: 90,
+    minHeight: 66,
   },
   saveButton: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    paddingVertical: 16,
+    paddingVertical: 13,
     borderRadius: 14,
     marginTop: 4,
   },
