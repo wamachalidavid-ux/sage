@@ -1,6 +1,6 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -12,8 +12,11 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MOOD_OPTIONS, MOOD_QUOTES, MoodKey } from "@/constants/moodQuotes";
 import { useSage } from "@/context/SageContext";
 import { useColors } from "@/hooks/useColors";
+
+const GOLD = "#c9a45d";
 
 const MOOD_LABELS: Record<number, string> = {
   1: "Terrible",
@@ -39,6 +42,16 @@ function getMoodColor(mood: number, primary: string, destructive: string): strin
   return destructive;
 }
 
+function keyFromMood(mood: number): MoodKey {
+  if (mood <= 2) return "sad";
+  if (mood === 3) return "anxious";
+  if (mood === 4) return "numb";
+  if (mood <= 6) return "okay";
+  if (mood === 7) return "hopeful";
+  if (mood === 8) return "grateful";
+  return "motivated";
+}
+
 export default function CheckInScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -46,14 +59,25 @@ export default function CheckInScreen() {
   const [mood, setMood] = useState(5);
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState(false);
+  const [quoteIndex, setQuoteIndex] = useState(0);
 
+  const selectedMoodKey = keyFromMood(mood);
+  const quotes = MOOD_QUOTES[selectedMoodKey];
+  const quote = quotes[quoteIndex % quotes.length];
   const moodColor = getMoodColor(mood, colors.primary, colors.destructive);
 
-  const todayEntry = moodEntries.find((e) => {
-    const d = new Date(e.createdAt);
-    const today = new Date();
-    return d.toDateString() === today.toDateString();
-  });
+  const todayEntry = useMemo(() => {
+    const today = new Date().toDateString();
+    return moodEntries.find((e) => new Date(e.createdAt).toDateString() === today);
+  }, [moodEntries]);
+
+  function setMoodFromTile(key: MoodKey) {
+    const option = MOOD_OPTIONS.find((item) => item.key === key);
+    if (!option) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setMood(option.score);
+    setQuoteIndex(0);
+  }
 
   function handleSave() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -61,6 +85,11 @@ export default function CheckInScreen() {
     setNote("");
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
+  }
+
+  function newQuote() {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setQuoteIndex((prev) => (prev + 1) % quotes.length);
   }
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -112,6 +141,7 @@ export default function CheckInScreen() {
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setMood(val);
+                setQuoteIndex(0);
               }}
               style={[
                 styles.sliderButton,
@@ -148,6 +178,45 @@ export default function CheckInScreen() {
           <Text style={[styles.extreme, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
             Very high
           </Text>
+        </View>
+
+        <View style={[styles.quoteSection, { backgroundColor: "#07070f", borderColor: colors.border }]}>
+          <Text style={styles.quoteSectionTitle}>Daily Quote</Text>
+          <View style={styles.moodGrid}>
+            {MOOD_OPTIONS.map((item) => {
+              const active = item.key === selectedMoodKey;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => setMoodFromTile(item.key)}
+                  style={({ pressed }) => [
+                    styles.moodTile,
+                    active && styles.moodTileActive,
+                    { opacity: pressed ? 0.78 : 1 },
+                  ]}
+                >
+                  <Text style={styles.tileEmoji}>{item.emoji}</Text>
+                  <Text style={[styles.tileLabel, active && styles.tileLabelActive]}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.quoteCard}>
+            <Text style={styles.quoteMark}>"</Text>
+            <Text style={styles.quoteText}>{quote.quote}</Text>
+            <Text style={styles.author}>- {quote.author}</Text>
+
+            <View style={styles.reflectCard}>
+              <Text style={styles.reflectLabel}>Reflect</Text>
+              <Text style={styles.prompt}>{quote.prompt}</Text>
+            </View>
+
+            <Pressable onPress={newQuote} style={({ pressed }) => [styles.newQuoteButton, { opacity: pressed ? 0.7 : 1 }]}>
+              <Feather name="refresh-cw" size={15} color={GOLD} />
+              <Text style={styles.newQuoteText}>New quote</Text>
+            </Pressable>
+          </View>
         </View>
 
         <Text style={[styles.noteLabel, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
@@ -232,6 +301,96 @@ const styles = StyleSheet.create({
     marginTop: -10,
   },
   extreme: { fontSize: 11 },
+  quoteSection: {
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 14,
+    gap: 16,
+  },
+  quoteSectionTitle: {
+    color: "rgba(244,240,234,0.82)",
+    fontSize: 15,
+    fontFamily: "Inter_700Bold",
+  },
+  moodGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 12,
+    justifyContent: "space-between",
+  },
+  moodTile: {
+    width: "21.5%",
+    minWidth: 66,
+    aspectRatio: 1,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "#101018",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+  },
+  moodTileActive: {
+    borderColor: "rgba(201,164,93,0.75)",
+    backgroundColor: "rgba(201,164,93,0.09)",
+    shadowColor: GOLD,
+    shadowOpacity: 0.3,
+    shadowRadius: 16,
+    elevation: 5,
+  },
+  tileEmoji: { fontSize: 24 },
+  tileLabel: { color: "rgba(244,240,234,0.42)", fontSize: 11, fontFamily: "Inter_600SemiBold" },
+  tileLabelActive: { color: "#f4f0ea" },
+  quoteCard: {
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+    backgroundColor: "#111118",
+    paddingHorizontal: 22,
+    paddingTop: 26,
+    paddingBottom: 20,
+    gap: 14,
+  },
+  quoteMark: {
+    position: "absolute",
+    top: 14,
+    left: 20,
+    color: "rgba(255,255,255,0.05)",
+    fontSize: 70,
+    fontFamily: "serif",
+  },
+  quoteText: {
+    color: "#f4f0ea",
+    fontSize: 22,
+    lineHeight: 34,
+    fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
+  },
+  author: {
+    color: GOLD,
+    fontSize: 11,
+    letterSpacing: 3,
+    textTransform: "uppercase",
+    fontFamily: "Inter_600SemiBold",
+  },
+  reflectCard: {
+    marginTop: 4,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "rgba(201,164,93,0.13)",
+    backgroundColor: "#191510",
+    padding: 16,
+    gap: 8,
+  },
+  reflectLabel: { color: GOLD, fontSize: 13, fontFamily: "Inter_600SemiBold" },
+  prompt: {
+    color: "rgba(244,240,234,0.78)",
+    fontSize: 14,
+    lineHeight: 22,
+    fontStyle: "italic",
+    fontFamily: Platform.select({ ios: "Georgia", android: "serif", default: "serif" }),
+  },
+  newQuoteButton: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, alignSelf: "flex-start" },
+  newQuoteText: { color: "rgba(201,164,93,0.8)", fontSize: 14, fontFamily: "Inter_600SemiBold" },
   noteLabel: { fontSize: 14 },
   noteInput: {
     borderWidth: 1,

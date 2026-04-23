@@ -1,5 +1,4 @@
 import { Audio, AVPlaybackStatus } from "expo-av";
-import * as FileSystem from "expo-file-system";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -26,6 +25,7 @@ import {
   startRecording,
   stopRecording,
   uploadAudioJournal,
+  copyAudioJournalLocally,
   getSignedAudioUrl,
   saveAudioJournalEntry,
   saveTextJournalEntry,
@@ -491,25 +491,30 @@ export default function JournalScreen() {
     setAudioMsg(null);
     const durSec = Math.floor(recordingDuration > 0 ? recordingDuration : previewDurationMs / 1000);
     try {
+      const titleText = audioTitle.trim() || "Audio Journal";
       if (supabaseConfigured && userId) {
-        const filePath = await uploadAudioJournal(recordingUri, userId);
-        await saveAudioJournalEntry({ userId, filePath, durationSeconds: durSec, title: audioTitle.trim() || undefined });
-        addAudioJournalEntry({ title: audioTitle.trim() || "Audio Journal", audioPath: filePath, durationSeconds: durSec, isLocal: false });
-      } else {
-        const localPath = FileSystem.documentDirectory + `sage_audio_${Date.now()}.m4a`;
-        await FileSystem.copyAsync({ from: recordingUri, to: localPath });
-        addAudioJournalEntry({ title: audioTitle.trim() || "Audio Journal", audioPath: localPath, durationSeconds: durSec, isLocal: true });
-        if (!userId) {
-          setAudioMsg({ ok: true, text: 'Audio journal saved locally. Create an account to back up your journals and access them anywhere.' });
-          setTimeout(() => { previewSoundRef.current?.unloadAsync().catch(() => {}); previewSoundRef.current = null; resetAudioState(); }, 3000);
-          return;
+        try {
+          const filePath = await uploadAudioJournal(recordingUri, userId);
+          await saveAudioJournalEntry({ userId, filePath, durationSeconds: durSec, title: audioTitle.trim() || undefined });
+          addAudioJournalEntry({ title: titleText, audioPath: filePath, durationSeconds: durSec, isLocal: false });
+          setAudioMsg({ ok: true, text: "Audio journal saved and backed up." });
+        } catch {
+          const localPath = await copyAudioJournalLocally(recordingUri);
+          addAudioJournalEntry({ title: titleText, audioPath: localPath, durationSeconds: durSec, isLocal: true });
+          setAudioMsg({ ok: true, text: "Audio journal saved locally. Cloud backup was unavailable." });
         }
+      } else {
+        const localPath = await copyAudioJournalLocally(recordingUri);
+        addAudioJournalEntry({ title: titleText, audioPath: localPath, durationSeconds: durSec, isLocal: true });
+        setAudioMsg({ ok: true, text: "Audio journal saved locally. Create an account to back up your journals and access them anywhere." });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       previewSoundRef.current?.unloadAsync().catch(() => {});
       previewSoundRef.current = null;
-      resetAudioState();
-      closeForm();
+      setTimeout(() => {
+        resetAudioState();
+        closeForm();
+      }, 700);
     } catch (e: any) {
       setAudioMsg({ ok: false, text: "Could not save your recording. Please try again." });
     } finally {

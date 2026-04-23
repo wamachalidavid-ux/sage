@@ -1,5 +1,5 @@
 import { Audio } from "expo-av";
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
 import { supabase } from "@/lib/supabase";
 
@@ -39,12 +39,42 @@ export async function uploadAudioJournal(uri: string, userId: string): Promise<s
   const { error } = await supabase.storage
     .from("audio-journals")
     .upload(filePath, arrayBuffer, {
-      contentType: `audio/${ext}`,
+      contentType: getAudioContentType(ext),
       upsert: false,
     });
 
   if (error) throw new Error(error.message);
   return filePath;
+}
+
+export async function copyAudioJournalLocally(uri: string): Promise<string> {
+  const root = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
+  if (!root) {
+    throw new Error("Local storage is not available on this device.");
+  }
+
+  const ext = uri.split(".").pop()?.split("?")[0]?.toLowerCase() || "m4a";
+  const dir = `${root}sage-audio-journals/`;
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+
+  const localPath = `${dir}sage_audio_${Date.now()}.${ext}`;
+  await FileSystem.copyAsync({ from: uri, to: localPath });
+  return localPath;
+}
+
+function getAudioContentType(ext: string): string {
+  switch (ext) {
+    case "m4a":
+      return "audio/mp4";
+    case "caf":
+      return "audio/x-caf";
+    case "3gp":
+      return "audio/3gpp";
+    case "wav":
+      return "audio/wav";
+    default:
+      return `audio/${ext}`;
+  }
 }
 
 export async function getSignedAudioUrl(filePath: string): Promise<string> {

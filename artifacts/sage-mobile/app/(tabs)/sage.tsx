@@ -23,7 +23,6 @@ const ACCENT = "#63D2AA";
 const BG_TOP  = "#080810";
 const BG_MID  = "#0e0e1c";
 const BG_BOT  = "#0a1018";
-const API_BASE = process.env.EXPO_PUBLIC_API_BASE ?? `https://${process.env.EXPO_PUBLIC_DOMAIN ?? ""}`;
 
 const SUGGESTIONS = [
   "I'm feeling anxious today",
@@ -45,6 +44,33 @@ function sanitize(s: string): string {
     .replace(/\s{4,}/g, "   ")
     .trim()
     .slice(0, 1000);
+}
+
+function apiUrl(path: string): string {
+  const explicit = process.env.EXPO_PUBLIC_API_BASE?.trim().replace(/\/+$/, "");
+  const domain = process.env.EXPO_PUBLIC_DOMAIN?.trim();
+  const base = explicit || (domain ? `https://${domain}` : "");
+  if (!base) return "";
+
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  if (base.endsWith("/api") && cleanPath.startsWith("/api/")) {
+    return `${base}${cleanPath.slice(4)}`;
+  }
+  return `${base}${cleanPath}`;
+}
+
+function fallbackSageReply(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.includes("sleep")) {
+    return "I may be offline right now, but I am still with you. For sleep, try this: place one hand on your chest, breathe out longer than you breathe in, and name three things you can let wait until tomorrow.";
+  }
+  if (lower.includes("anxious") || lower.includes("overwhelm") || lower.includes("stress")) {
+    return "I may be offline right now, but here is a grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.";
+  }
+  if (lower.includes("motivat") || lower.includes("stuck")) {
+    return "I may be offline right now, but let us make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.";
+  }
+  return "I may be offline right now, but I can still offer a gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?";
 }
 
 // ─── Animated typing dots ─────────────────────────────────────────────────────
@@ -249,15 +275,18 @@ export default function SageScreen() {
           content: m.content,
         }));
 
-      const res = await fetch(`${API_BASE}/api/chat`, {
+      const url = apiUrl("/api/chat");
+      if (!url) throw new Error("Sage is not configured yet.");
+
+      const res = await fetch(url, {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
         body:    JSON.stringify({ messages: history }),
         signal:  controller.signal,
       });
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { reply?: string; error?: string };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (data.error) throw new Error(data.error);
 
       addChatMessage("sage", data.reply ?? "I'm here with you. Tell me more.");
@@ -270,8 +299,9 @@ export default function SageScreen() {
           ? "Taking a bit longer than usual — please try again."
           : isNetwork
           ? "Can't reach Sage right now. Check your connection and try again."
-          : "Something interrupted our connection. Want to try again?"
+          : msg || "Something interrupted our connection. Want to try again?"
       );
+      addChatMessage("sage", fallbackSageReply(text));
     } finally {
       clearTimeout(timer);
       setLoading(false);
