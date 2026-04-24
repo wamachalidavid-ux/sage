@@ -9,7 +9,7 @@ type ChatMessage = {
   content: string;
 };
 
-type ConversationMode = "support" | "reflect" | "guide";
+type ConversationMode = "checkin" | "support" | "reflect" | "guide";
 
 const systemPrompt = [
   "You are Sage, a psychologically-informed AI companion who speaks like a calm, emotionally intelligent therapist in conversation.",
@@ -48,12 +48,21 @@ function detectEnergy(messages: ChatMessage[]): "low" | "steady" {
 function detectConversationMode(messages: ChatMessage[]): ConversationMode {
   const latest = latestUserMessage(messages).toLowerCase();
   const userMessages = messages.filter((message) => message.role === "user");
+  const wordCount = latest.split(/\s+/).filter(Boolean).length;
 
   const asksForHelp =
     /\b(how do i|how can i|what should i do|what can i do|help me|advice|tips|ways to|get better|improve|fix)\b/.test(
       latest,
     );
   if (asksForHelp) return "guide";
+
+  const shortCheckIn =
+    wordCount <= 6 &&
+    !latest.includes("?") &&
+    /\b(off|low|meh|sad|alone|lonely|heavy|tired|drained|stuck|anxious|overwhelmed|weird|bad|rough|okay|fine)\b/.test(
+      latest,
+    );
+  if (shortCheckIn) return "checkin";
 
   const acuteEmotion =
     /\b(alone|lonely|heavy|hurt|sad|anxious|overwhelmed|scared|empty|drained|tired|hopeless)\b/.test(latest);
@@ -93,6 +102,8 @@ function buildModePrompt(messages: ChatMessage[]): string {
   const themes = recurringThemes(messages);
 
   const modeInstructions: Record<ConversationMode, string> = {
+    checkin:
+      "Current mode: brief check-in. The user has offered a short, emotionally meaningful update. Reply in 1 or 2 gentle sentences. Keep it very light, specific, and human. Do not over-analyze. A small reflection plus one soft question is enough.",
     support:
       "Current mode: emotional support. Lead with attunement and emotional steadiness. Stay very close to the user's words, offer one grounded reflection, and ask one gentle question. Do not move into fixing unless they explicitly ask.",
     reflect:
@@ -113,12 +124,27 @@ function buildModePrompt(messages: ChatMessage[]): string {
 }
 
 function responseLimitForMode(mode: ConversationMode): number {
-  return mode === "guide" ? 190 : 140;
+  if (mode === "guide") return 190;
+  if (mode === "checkin") return 90;
+  return 140;
 }
 
 function localSageReplyFromMessages(messages: ChatMessage[]): string {
   const latest = latestUserMessage(messages).toLowerCase();
   const mode = detectConversationMode(messages);
+
+  if (mode === "checkin") {
+    if (latest.includes("alone") || latest.includes("lonely")) {
+      return "That sounds lonely in a quiet kind of way. What feels the hardest about it right now?";
+    }
+    if (latest.includes("tired") || latest.includes("drained")) {
+      return "You sound worn down. Has today been taking more out of you than usual?";
+    }
+    if (latest.includes("off") || latest.includes("weird") || latest.includes("low")) {
+      return "Something feels off today. Do you have a sense of when the shift started?";
+    }
+    return "It sounds like something is sitting heavy in the background. What feels most true about it right now?";
+  }
 
   if (mode === "guide" && latest.includes("network")) {
     return "It sounds like part of you wants connection, not just better technique. Networking often gets easier when you make it smaller and more human, so what if you started with one person you genuinely want to know rather than trying to impress a whole room?";
