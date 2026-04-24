@@ -40,6 +40,14 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+export interface ChatConversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
 export interface SleepEntry {
   id: string;
   bedtime: string;
@@ -60,6 +68,8 @@ interface SageContextType {
   journalEntries: JournalEntry[];
   challengeEntries: ChallengeEntry[];
   chatMessages: ChatMessage[];
+  chatConversations: ChatConversation[];
+  activeChatId: string | null;
   sleepEntries: SleepEntry[];
   userProfile: UserProfile;
   addMoodEntry: (mood: number, note: string) => void;
@@ -67,7 +77,9 @@ interface SageContextType {
   addAudioJournalEntry: (params: { title: string; audioPath: string; durationSeconds: number; isLocal?: boolean }) => void;
   deleteJournalEntry: (id: string) => void;
   addChallengeEntry: (thought: string, reframe: string) => void;
-  addChatMessage: (role: "user" | "sage", content: string) => void;
+  addChatMessage: (role: "user" | "sage", content: string, conversationId?: string) => void;
+  startNewChat: () => void;
+  openChatConversation: (id: string) => void;
   addSleepEntry: (entry: Omit<SleepEntry, "id" | "createdAt">) => void;
   setUserName: (name: string) => void;
   setUserPhoto: (uri: string | null) => void;
@@ -82,13 +94,76 @@ const KEYS = {
   mood: "sage_mood_entries",
   journal: "sage_journal_entries",
   challenges: "sage_challenge_entries",
-  chat: "sage_chat_messages",
+  chatLegacy: "sage_chat_messages",
+  chatConversations: "sage_chat_conversations",
+  chatActive: "sage_chat_active",
   sleep: "sage_sleep_entries",
   profile: "sage_user_profile",
 };
 
 function generateId(): string {
   return Date.now().toString() + Math.random().toString(36).substr(2, 9);
+}
+
+function trimChatTitle(value: string): string {
+  const clean = value.trim().replace(/\s+/g, " ");
+  if (!clean) return "New chat";
+  return clean.length > 34 ? `${clean.slice(0, 34).trim()}...` : clean;
+}
+
+function deriveChatTitle(messages: ChatMessage[]): string {
+  const firstUserMessage = messages.find((message) => message.role === "user");
+  return firstUserMessage ? trimChatTitle(firstUserMessage.content) : "New chat";
+}
+
+function createChatConversation(messages: ChatMessage[] = []): ChatConversation {
+  const now = new Date().toISOString();
+  return {
+    id: generateId(),
+    title: deriveChatTitle(messages),
+    createdAt: messages[0]?.createdAt ?? now,
+    updatedAt: messages[messages.length - 1]?.createdAt ?? now,
+    messages,
+  };
+}
+
+function normalizeChatConversations(value: unknown): ChatConversation[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .map((conversation) => {
+      const messages = Array.isArray(conversation?.messages)
+        ? conversation.messages
+            .map((message: any) => {
+              const role = message?.role === "sage" ? "sage" : message?.role === "user" ? "user" : null;
+              const content = typeof message?.content === "string" ? message.content : "";
+              const createdAt = typeof message?.createdAt === "string" ? message.createdAt : new Date().toISOString();
+              return role && content ? { id: message?.id || generateId(), role, content, createdAt } : null;
+            })
+            .filter(Boolean) as ChatMessage[]
+        : [];
+
+      const updatedAt =
+        typeof conversation?.updatedAt === "string"
+          ? conversation.updatedAt
+          : messages[messages.length - 1]?.createdAt ?? new Date().toISOString();
+      const createdAt =
+        typeof conversation?.createdAt === "string"
+          ? conversation.createdAt
+          : messages[0]?.createdAt ?? updatedAt;
+
+      return {
+        id: typeof conversation?.id === "string" ? conversation.id : generateId(),
+        title:
+          typeof conversation?.title === "string" && conversation.title.trim()
+            ? trimChatTitle(conversation.title)
+            : deriveChatTitle(messages),
+        createdAt,
+        updatedAt,
+        messages,
+      } satisfies ChatConversation;
+    })
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 }
 
 function calcStreak(entries: MoodEntry[]): number {
@@ -120,25 +195,62 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
   const [moodEntries, setMoodEntries] = useState<MoodEntry[]>([]);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [challengeEntries, setChallengeEntries] = useState<ChallengeEntry[]>([]);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatConversations, setChatConversations] = useState<ChatConversation[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [sleepEntries, setSleepEntries] = useState<SleepEntry[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfile>({ name: "", photoUri: null });
+
+  const persistChats = useCallback((conversations: ChatConversation[], nextActiveChatId: string | null) => {
+    const writes: Promise<void>[] = [
+      AsyncStorage.setItem(KEYS.chatConversations, JSON.stringify(conversations)),
+    ];
+
+    if (nextActiveChatId) {
+      writes.push(AsyncStorage.setItem(KEYS.chatActive, nextActiveChatId));
+    } else {
+      writes.push(AsyncStorage.removeItem(KEYS.chatActive));
+    }
+
+    Promise.all(writes).catch((e) => {
+      if (__DEV__) console.warn("[SageContext] Failed to save chats:", e);
+    });
+  }, []);
 
   useEffect(() => {
     async function load() {
       try {
-        const [m, j, c, ch, s, p] = await Promise.all([
+        const [m, j, c, legacyChat, storedChats, storedActiveChat, s, p] = await Promise.all([
           AsyncStorage.getItem(KEYS.mood),
           AsyncStorage.getItem(KEYS.journal),
           AsyncStorage.getItem(KEYS.challenges),
-          AsyncStorage.getItem(KEYS.chat),
+          AsyncStorage.getItem(KEYS.chatLegacy),
+          AsyncStorage.getItem(KEYS.chatConversations),
+          AsyncStorage.getItem(KEYS.chatActive),
           AsyncStorage.getItem(KEYS.sleep),
           AsyncStorage.getItem(KEYS.profile),
         ]);
         if (m) setMoodEntries(JSON.parse(m));
         if (j) setJournalEntries(JSON.parse(j));
         if (c) setChallengeEntries(JSON.parse(c));
-        if (ch) setChatMessages(JSON.parse(ch));
+        const parsedStoredChats = storedChats ? normalizeChatConversations(JSON.parse(storedChats)) : [];
+        if (parsedStoredChats.length > 0) {
+          setChatConversations(parsedStoredChats);
+          const nextActiveChatId =
+            storedActiveChat && parsedStoredChats.some((conversation) => conversation.id === storedActiveChat)
+              ? storedActiveChat
+              : parsedStoredChats[0].id;
+          setActiveChatId(nextActiveChatId);
+        } else {
+          const legacyMessages = legacyChat ? (JSON.parse(legacyChat) as ChatMessage[]) : [];
+          const migratedConversation = createChatConversation(
+            Array.isArray(legacyMessages)
+              ? legacyMessages.filter((message) => message?.content && message?.role)
+              : []
+          );
+          setChatConversations([migratedConversation]);
+          setActiveChatId(migratedConversation.id);
+          persistChats([migratedConversation], migratedConversation.id);
+        }
         if (s) setSleepEntries(JSON.parse(s));
         if (p) {
           const profile = JSON.parse(p);
@@ -152,7 +264,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
       }
     }
     load();
-  }, []);
+  }, [persistChats]);
 
   const addMoodEntry = useCallback((mood: number, note: string) => {
     const entry: MoodEntry = { id: generateId(), mood, note, createdAt: new Date().toISOString() };
@@ -217,16 +329,58 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const addChatMessage = useCallback((role: "user" | "sage", content: string) => {
-    const msg: ChatMessage = { id: generateId(), role, content, createdAt: new Date().toISOString() };
-    setChatMessages((prev) => {
-      const next = [...prev, msg];
-      AsyncStorage.setItem(KEYS.chat, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save chat:", e);
-      });
-      return next;
-    });
-  }, []);
+  const addChatMessage = useCallback(
+    (role: "user" | "sage", content: string, conversationId?: string) => {
+      const targetConversationId = conversationId ?? activeChatId ?? chatConversations[0]?.id ?? null;
+      const msg: ChatMessage = { id: generateId(), role, content, createdAt: new Date().toISOString() };
+
+      const baseConversation =
+        chatConversations.find((conversation) => conversation.id === targetConversationId) ?? createChatConversation();
+      const updatedMessages = [...baseConversation.messages, msg];
+      const updatedConversation: ChatConversation = {
+        ...baseConversation,
+        title: deriveChatTitle(updatedMessages),
+        updatedAt: msg.createdAt,
+        messages: updatedMessages,
+      };
+
+      const nextConversations = [
+        updatedConversation,
+        ...chatConversations.filter((conversation) => conversation.id !== updatedConversation.id),
+      ];
+
+      setChatConversations(nextConversations);
+      setActiveChatId(updatedConversation.id);
+      persistChats(nextConversations, updatedConversation.id);
+    },
+    [activeChatId, chatConversations, persistChats]
+  );
+
+  const openChatConversation = useCallback(
+    (id: string) => {
+      if (!chatConversations.some((conversation) => conversation.id === id)) return;
+      setActiveChatId(id);
+      persistChats(chatConversations, id);
+    },
+    [chatConversations, persistChats]
+  );
+
+  const startNewChat = useCallback(() => {
+    const currentConversation =
+      chatConversations.find((conversation) => conversation.id === activeChatId) ?? chatConversations[0] ?? null;
+
+    if (currentConversation && !currentConversation.messages.some((message) => message.role === "user")) {
+      setActiveChatId(currentConversation.id);
+      persistChats(chatConversations, currentConversation.id);
+      return;
+    }
+
+    const newConversation = createChatConversation();
+    const nextConversations = [newConversation, ...chatConversations];
+    setChatConversations(nextConversations);
+    setActiveChatId(newConversation.id);
+    persistChats(nextConversations, newConversation.id);
+  }, [activeChatId, chatConversations, persistChats]);
 
   const addSleepEntry = useCallback((entry: Omit<SleepEntry, "id" | "createdAt">) => {
     const full: SleepEntry = { ...entry, id: generateId(), createdAt: new Date().toISOString() };
@@ -264,6 +418,9 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
       ? Math.round((moodEntries.reduce((s, e) => s + e.mood, 0) / moodEntries.length) * 10) / 10
       : 0;
 
+  const activeConversation =
+    chatConversations.find((conversation) => conversation.id === activeChatId) ?? chatConversations[0] ?? null;
+  const chatMessages = activeConversation?.messages ?? [];
   const dayStreak = calcStreak(moodEntries);
   const totalEntries = moodEntries.length + journalEntries.length + challengeEntries.length;
 
@@ -274,6 +431,8 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
         journalEntries,
         challengeEntries,
         chatMessages,
+        chatConversations,
+        activeChatId: activeConversation?.id ?? activeChatId,
         sleepEntries,
         userProfile,
         addMoodEntry,
@@ -282,6 +441,8 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
         deleteJournalEntry,
         addChallengeEntry,
         addChatMessage,
+        startNewChat,
+        openChatConversation,
         addSleepEntry,
         setUserName,
         setUserPhoto,

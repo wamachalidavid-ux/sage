@@ -2,12 +2,13 @@ import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { LinearGradient } from "expo-linear-gradient";
 import { fetch } from "expo/fetch";
-import React, { useCallback, useEffect, useRef, useState, memo } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -16,13 +17,14 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useSage, ChatMessage } from "@/context/SageContext";
+import { ChatConversation, ChatMessage, useSage } from "@/context/SageContext";
 import { supabaseConfigured, supabaseKey, supabaseUrl } from "@/lib/supabase";
 
 const ACCENT = "#63D2AA";
-const BG_TOP  = "#080810";
-const BG_MID  = "#0e0e1c";
-const BG_BOT  = "#0a1018";
+const BG_TOP = "#080810";
+const BG_MID = "#0e0e1c";
+const BG_BOT = "#0a1018";
+const OPENING_MESSAGE = "Hi, I'm Sage - your reflection companion. How are you feeling right now? You can tell me anything.";
 
 const SUGGESTIONS = [
   "I'm feeling anxious today",
@@ -33,9 +35,8 @@ const SUGGESTIONS = [
   "I want to practice gratitude",
 ];
 
-// ─── XSS sanitiser (keeps harmful content away from the API) ─────────────────
-function sanitize(s: string): string {
-  return s
+function sanitize(value: string): string {
+  return value
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
     .replace(/javascript:/gi, "")
     .replace(/on\w+\s*=/gi, "")
@@ -59,9 +60,12 @@ function apiUrl(path: string): string {
   return `${base}${cleanPath}`;
 }
 
-async function requestSageReply(messages: { role: "user" | "assistant"; content: string }[], signal: AbortSignal): Promise<string> {
+async function requestSageReply(
+  messages: { role: "user" | "assistant"; content: string }[],
+  signal: AbortSignal
+): Promise<string> {
   if (supabaseConfigured) {
-    const res = await fetch(`${supabaseUrl}/functions/v1/sage-chat`, {
+    const response = await fetch(`${supabaseUrl}/functions/v1/sage-chat`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -72,9 +76,9 @@ async function requestSageReply(messages: { role: "user" | "assistant"; content:
       signal,
     });
 
-    const data = await res.json() as { reply?: string; error?: string };
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-    const reply = typeof data?.reply === "string" ? data.reply.trim() : "";
+    const data = (await response.json()) as { reply?: string; error?: string };
+    if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+    const reply = typeof data.reply === "string" ? data.reply.trim() : "";
     if (reply) return reply;
     throw new Error("Sage returned an empty response.");
   }
@@ -82,15 +86,15 @@ async function requestSageReply(messages: { role: "user" | "assistant"; content:
   const url = apiUrl("/api/chat");
   if (!url) return "";
 
-  const res = await fetch(url, {
-    method:  "POST",
+  const response = await fetch(url, {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
-    body:    JSON.stringify({ messages }),
+    body: JSON.stringify({ messages }),
     signal,
   });
 
-  const data = await res.json() as { reply?: string; error?: string };
-  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  const data = (await response.json()) as { reply?: string; error?: string };
+  if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
   if (data.error) throw new Error(data.error);
   return data.reply?.trim() || "";
 }
@@ -104,12 +108,32 @@ function fallbackSageReply(text: string): string {
     return "Try this grounding step: notice five things you can see, four you can feel, three you can hear, two you can smell, and one slow breath you can take next.";
   }
   if (lower.includes("motivat") || lower.includes("stuck")) {
-    return "Let’s make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.";
+    return "Let's make this smaller. Choose one action that takes less than five minutes, do only that, then check how your energy feels.";
   }
   return "A gentle reflection: what is the main feeling under what you wrote, and what would it need from you if you treated it kindly?";
 }
 
-// ─── Animated typing dots ─────────────────────────────────────────────────────
+function conversationPreview(conversation: ChatConversation): string {
+  const latestUser = [...conversation.messages].reverse().find((message) => message.role === "user");
+  const latestMessage = latestUser ?? conversation.messages[conversation.messages.length - 1];
+  if (!latestMessage?.content) return "New chat";
+  const clean = latestMessage.content.replace(/\s+/g, " ").trim();
+  return clean.length > 48 ? `${clean.slice(0, 48).trim()}...` : clean;
+}
+
+function conversationDateLabel(value: string): string {
+  const date = new Date(value);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  return sameDay
+    ? date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
 const TypingDots = memo(function TypingDots() {
   const dots = [
     useRef(new Animated.Value(0)).current,
@@ -118,70 +142,169 @@ const TypingDots = memo(function TypingDots() {
   ];
 
   useEffect(() => {
-    const loops = dots.map((anim, i) =>
+    const loops = dots.map((anim, index) =>
       Animated.loop(
         Animated.sequence([
-          Animated.delay(i * 200),
+          Animated.delay(index * 200),
           Animated.timing(anim, { toValue: -5, duration: 280, useNativeDriver: true }),
-          Animated.timing(anim, { toValue: 0,  duration: 280, useNativeDriver: true }),
+          Animated.timing(anim, { toValue: 0, duration: 280, useNativeDriver: true }),
           Animated.delay(500),
         ])
       )
     );
-    loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
-  }, []);
+    loops.forEach((loop) => loop.start());
+    return () => loops.forEach((loop) => loop.stop());
+  }, [dots]);
 
   return (
-    <View style={td.row}>
-      {dots.map((anim, i) => (
+    <View style={typingStyles.row}>
+      {dots.map((anim, index) => (
         <Animated.View
-          key={i}
-          style={[td.dot, { transform: [{ translateY: anim }] }]}
+          key={index}
+          style={[typingStyles.dot, { transform: [{ translateY: anim }] }]}
         />
       ))}
     </View>
   );
 });
-const td = StyleSheet.create({
+
+const typingStyles = StyleSheet.create({
   row: { flexDirection: "row", gap: 5, alignItems: "center", paddingVertical: 4 },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.45)" },
 });
 
-// ─── Message bubble ───────────────────────────────────────────────────────────
 const Bubble = memo(function Bubble({ msg }: { msg: ChatMessage }) {
   const isUser = msg.role === "user";
   return (
-    <View style={[b.row, isUser ? b.userRow : b.sageRow]}>
+    <View style={[bubbleStyles.row, isUser ? bubbleStyles.userRow : bubbleStyles.sageRow]}>
       {!isUser && (
-        <View style={b.avatarWrap}>
-          <Image source={require("@/assets/images/sage-logo.png")} style={b.avatarImg} resizeMode="contain" />
+        <View style={bubbleStyles.avatarWrap}>
+          <Image source={require("@/assets/images/sage-logo.png")} style={bubbleStyles.avatarImg} resizeMode="contain" />
         </View>
       )}
       <View
         style={[
-          b.bubble,
+          bubbleStyles.bubble,
           isUser
-            ? { backgroundColor: ACCENT + "33", borderColor: ACCENT + "55", borderBottomRightRadius: 4 }
-            : { backgroundColor: "rgba(255,255,255,0.07)", borderColor: "rgba(255,255,255,0.09)", borderBottomLeftRadius: 4 },
+            ? {
+                backgroundColor: `${ACCENT}33`,
+                borderColor: `${ACCENT}55`,
+                borderBottomRightRadius: 4,
+              }
+            : {
+                backgroundColor: "rgba(255,255,255,0.07)",
+                borderColor: "rgba(255,255,255,0.09)",
+                borderBottomLeftRadius: 4,
+              },
         ]}
       >
-        <Text style={b.text}>{msg.content}</Text>
+        <Text style={bubbleStyles.text}>{msg.content}</Text>
       </View>
     </View>
   );
 });
-const b = StyleSheet.create({
-  row:       { flexDirection: "row", alignItems: "flex-end", gap: 8 },
-  userRow:   { justifyContent: "flex-end" },
-  sageRow:   { justifyContent: "flex-start" },
-  avatarWrap:{ width: 28, height: 28, borderRadius: 14, backgroundColor: "rgba(99,210,170,0.18)", borderWidth: 1, borderColor: "rgba(99,210,170,0.35)", alignItems: "center", justifyContent: "center", flexShrink: 0 },
-  avatarImg:  { width: 18, height: 18 },
-  bubble:    { maxWidth: "78%", paddingHorizontal: 16, paddingVertical: 11, borderRadius: 18, borderWidth: 1 },
-  text:      { color: "rgba(255,255,255,0.92)", fontSize: 14, lineHeight: 23, fontFamily: "Inter_400Regular" },
+
+const bubbleStyles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+  userRow: { justifyContent: "flex-end" },
+  sageRow: { justifyContent: "flex-start" },
+  avatarWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "rgba(99,210,170,0.18)",
+    borderWidth: 1,
+    borderColor: "rgba(99,210,170,0.35)",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  avatarImg: { width: 18, height: 18 },
+  bubble: {
+    maxWidth: "78%",
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  text: {
+    color: "rgba(255,255,255,0.92)",
+    fontSize: 14,
+    lineHeight: 23,
+    fontFamily: "Inter_400Regular",
+  },
 });
 
-// ─── Stable input bar (memoised so keyboard stays open) ──────────────────────
+const ConversationRow = memo(function ConversationRow({
+  conversation,
+  active,
+  onPress,
+}: {
+  conversation: ChatConversation;
+  active: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        historyStyles.item,
+        active && historyStyles.itemActive,
+        { opacity: pressed ? 0.8 : 1 },
+      ]}
+    >
+      <View style={historyStyles.itemTop}>
+        <Text numberOfLines={1} style={historyStyles.itemTitle}>
+          {conversation.title}
+        </Text>
+        <Text style={historyStyles.itemTime}>{conversationDateLabel(conversation.updatedAt)}</Text>
+      </View>
+      <Text numberOfLines={2} style={historyStyles.itemPreview}>
+        {conversationPreview(conversation)}
+      </Text>
+    </Pressable>
+  );
+});
+
+const historyStyles = StyleSheet.create({
+  item: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "rgba(255,255,255,0.03)",
+    gap: 6,
+  },
+  itemActive: {
+    borderColor: `${ACCENT}55`,
+    backgroundColor: `${ACCENT}10`,
+  },
+  itemTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  itemTitle: {
+    flex: 1,
+    color: "#fff",
+    fontSize: 13,
+    fontFamily: "Inter_600SemiBold",
+  },
+  itemTime: {
+    color: "rgba(255,255,255,0.35)",
+    fontSize: 11,
+    fontFamily: "Inter_400Regular",
+  },
+  itemPreview: {
+    color: "rgba(255,255,255,0.55)",
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: "Inter_400Regular",
+  },
+});
+
 const ChatInputBar = memo(function ChatInputBar({
   onSend,
   loading,
@@ -191,31 +314,26 @@ const ChatInputBar = memo(function ChatInputBar({
   loading: boolean;
   bottomPad: number;
 }) {
-  const [val, setVal] = useState("");
-  const ref = useRef<TextInput>(null);
+  const [value, setValue] = useState("");
+  const inputRef = useRef<TextInput>(null);
 
   const send = useCallback(() => {
-    const clean = sanitize(val);
+    const clean = sanitize(value);
     if (!clean || loading) return;
     onSend(clean);
-    setVal("");
-  }, [val, loading, onSend]);
+    setValue("");
+  }, [value, loading, onSend]);
 
-  const canSend = !!val.trim() && !loading;
+  const canSend = !!value.trim() && !loading;
 
   return (
-    <View
-      style={[
-        inp.bar,
-        { paddingBottom: bottomPad + 12 },
-      ]}
-    >
+    <View style={[inputStyles.bar, { paddingBottom: bottomPad + 12 }]}>
       <TextInput
-        ref={ref}
-        style={inp.input}
-        value={val}
-        onChangeText={setVal}
-        placeholder="Share what's on your mind…"
+        ref={inputRef}
+        style={inputStyles.input}
+        value={value}
+        onChangeText={setValue}
+        placeholder="Share what's on your mind..."
         placeholderTextColor="rgba(255,255,255,0.3)"
         multiline
         maxLength={1000}
@@ -225,7 +343,7 @@ const ChatInputBar = memo(function ChatInputBar({
         onPress={send}
         disabled={!canSend}
         style={({ pressed }) => [
-          inp.btn,
+          inputStyles.btn,
           { backgroundColor: canSend ? ACCENT : "rgba(255,255,255,0.08)", opacity: pressed ? 0.75 : 1 },
         ]}
       >
@@ -234,7 +352,8 @@ const ChatInputBar = memo(function ChatInputBar({
     </View>
   );
 });
-const inp = StyleSheet.create({
+
+const inputStyles = StyleSheet.create({
   bar: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -268,85 +387,107 @@ const inp = StyleSheet.create({
   },
 });
 
-// ─── Main screen ──────────────────────────────────────────────────────────────
 export default function SageScreen() {
   const insets = useSafeAreaInsets();
-  const { chatMessages, addChatMessage } = useSage();
+  const {
+    chatMessages,
+    chatConversations,
+    activeChatId,
+    addChatMessage,
+    startNewChat,
+    openChatConversation,
+  } = useSage();
   const [loading, setLoading] = useState(false);
-  const [error,   setError]   = useState("");
+  const [error, setError] = useState("");
   const [showSuggest, setShowSuggest] = useState(true);
-  const flatRef = useRef<FlatList>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const flatRef = useRef<FlatList<ChatMessage>>(null);
 
-  const topPad    = Platform.OS === "web" ? 67 : insets.top;
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "ios" ? insets.bottom : 24;
+  const activeConversation = useMemo(
+    () => chatConversations.find((conversation) => conversation.id === activeChatId) ?? null,
+    [activeChatId, chatConversations]
+  );
 
-  // Opening message once on mount
   useEffect(() => {
-    if (chatMessages.length === 0) {
-      addChatMessage(
-        "sage",
-        "Hi 👋 I'm Sage — your reflection companion. How are you feeling right now? You can tell me anything."
-      );
+    if (activeChatId && chatMessages.length === 0) {
+      addChatMessage("sage", OPENING_MESSAGE, activeChatId);
     }
-  }, []);
+  }, [activeChatId, chatMessages.length, addChatMessage]);
+
+  useEffect(() => {
+    setShowSuggest(chatMessages.length <= 1);
+    setError("");
+  }, [activeChatId, chatMessages.length]);
 
   const scrollDown = useCallback(() => {
     setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 80);
   }, []);
 
-  const send = useCallback(async (text: string) => {
-    setError("");
-    setShowSuggest(false);
-    addChatMessage("user", text);
-    setLoading(true);
-    scrollDown();
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-
-    try {
-      const history = [...chatMessages, { id: "", role: "user" as const, content: text, timestamp: Date.now() }]
-        .map((m) => ({
-          role:    m.role === "sage" ? "assistant" as const : "user" as const,
-          content: m.content,
-        }));
-
-      const reply = await requestSageReply(history, controller.signal);
-      if (!reply) {
-        addChatMessage("sage", fallbackSageReply(text));
-        return;
-      }
-      addChatMessage("sage", reply);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      const isAborted = msg === "Aborted" || msg.includes("aborted") || msg.includes("AbortError");
-      const isNetwork = msg.includes("Network") || msg.includes("Failed to fetch") || msg.includes("fetch");
-      setError(
-        isAborted
-          ? "Taking a bit longer than usual — please try again."
-          : isNetwork
-          ? "Can't reach Sage right now. Check your connection and try again."
-          : msg || "Something interrupted our connection. Want to try again?"
-      );
-      addChatMessage("sage", fallbackSageReply(text));
-    } finally {
-      clearTimeout(timer);
-      setLoading(false);
+  const send = useCallback(
+    async (text: string) => {
+      if (!activeChatId) return;
+      setError("");
+      setShowSuggest(false);
+      addChatMessage("user", text, activeChatId);
+      setLoading(true);
       scrollDown();
-    }
-  }, [chatMessages, addChatMessage, scrollDown]);
 
-  const reset = useCallback(() => {
-    // Clear messages by reinserting opening
-    addChatMessage(
-      "sage",
-      "Hi 👋 I'm Sage — your reflection companion. How are you feeling right now? You can tell me anything."
-    );
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30_000);
+
+      try {
+        const history = [...chatMessages, { id: "", role: "user" as const, content: text, timestamp: Date.now() }]
+          .map((message) => ({
+            role: message.role === "sage" ? ("assistant" as const) : ("user" as const),
+            content: message.content,
+          }));
+
+        const reply = await requestSageReply(history, controller.signal);
+        if (!reply) {
+          addChatMessage("sage", fallbackSageReply(text), activeChatId);
+          return;
+        }
+        addChatMessage("sage", reply, activeChatId);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "";
+        const isAborted = message === "Aborted" || message.includes("aborted") || message.includes("AbortError");
+        const isNetwork = message.includes("Network") || message.includes("Failed to fetch") || message.includes("fetch");
+        setError(
+          isAborted
+            ? "Taking a bit longer than usual - please try again."
+            : isNetwork
+            ? "Can't reach Sage right now. Check your connection and try again."
+            : message || "Something interrupted our connection. Want to try again?"
+        );
+        addChatMessage("sage", fallbackSageReply(text), activeChatId);
+      } finally {
+        clearTimeout(timer);
+        setLoading(false);
+        scrollDown();
+      }
+    },
+    [activeChatId, chatMessages, addChatMessage, scrollDown]
+  );
+
+  const handleNewChat = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    startNewChat();
     setShowSuggest(true);
     setError("");
-  }, [addChatMessage]);
+    setHistoryOpen(false);
+  }, [startNewChat]);
 
-  // Orb pulse animation
+  const handleSelectConversation = useCallback(
+    (conversationId: string) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      openChatConversation(conversationId);
+      setHistoryOpen(false);
+    },
+    [openChatConversation]
+  );
+
   const orbAnim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.loop(
@@ -355,87 +496,136 @@ export default function SageScreen() {
         Animated.timing(orbAnim, { toValue: 0, duration: 2000, useNativeDriver: true }),
       ])
     ).start();
-  }, []);
+  }, [orbAnim]);
   const orbOpacity = orbAnim.interpolate({ inputRange: [0, 1], outputRange: [0.18, 0.38] });
 
   return (
-    <LinearGradient
-      colors={[BG_TOP, BG_MID, BG_BOT]}
-      locations={[0, 0.55, 1]}
-      style={s.root}
-    >
-      {/* Ambient orb */}
-      <Animated.View style={[s.orb, { opacity: orbOpacity }]} pointerEvents="none" />
+    <LinearGradient colors={[BG_TOP, BG_MID, BG_BOT]} locations={[0, 0.55, 1]} style={styles.root}>
+      <Animated.View style={[styles.orb, { opacity: orbOpacity }]} pointerEvents="none" />
 
-      <KeyboardAvoidingView
-        style={s.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      <Modal
+        visible={historyOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHistoryOpen(false)}
       >
-        {/* Header */}
-        <View style={[s.header, { paddingTop: topPad + 12 }]}>
-          <View style={s.headerLeft}>
-            <View style={[s.avatarLg, { borderColor: ACCENT + "55" }]}>
-              <Image source={require("@/assets/images/sage-logo.png")} style={s.avatarLgImg} resizeMode="contain" />
+        <Pressable style={styles.historyBackdrop} onPress={() => setHistoryOpen(false)}>
+          <Pressable style={styles.historySheet} onPress={() => undefined}>
+            <View style={styles.historyHeader}>
+              <Text style={styles.historyTitle}>Chats</Text>
+              <Pressable
+                onPress={handleNewChat}
+                disabled={loading}
+                style={({ pressed }) => [{ opacity: pressed || loading ? 0.75 : 1 }]}
+              >
+                <Text style={styles.historyNew}>New chat</Text>
+              </Pressable>
             </View>
-            <View>
-              <Text style={s.headerName}>Sage</Text>
-              <View style={s.headerStatusRow}>
-                <View style={s.statusDot} />
-                <Text style={s.headerSub}>Your AI wellbeing companion</Text>
+            <FlatList
+              data={chatConversations}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={styles.historyList}
+              renderItem={({ item }) => (
+                <ConversationRow
+                  conversation={item}
+                  active={item.id === activeConversation?.id}
+                  onPress={() => handleSelectConversation(item.id)}
+                />
+              )}
+            />
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+        <View style={[styles.header, { paddingTop: topPad + 12 }]}>
+          <View style={styles.headerLeft}>
+            <View style={[styles.avatarLg, { borderColor: `${ACCENT}55` }]}>
+              <Image source={require("@/assets/images/sage-logo.png")} style={styles.avatarLgImg} resizeMode="contain" />
+            </View>
+            <View style={styles.headerMeta}>
+              <Text style={styles.headerName}>Sage</Text>
+              <View style={styles.headerStatusRow}>
+                <View style={styles.statusDot} />
+                <Text numberOfLines={1} style={styles.headerSub}>
+                  {activeConversation?.title ?? "New chat"}
+                </Text>
               </View>
             </View>
           </View>
-          <Pressable
-            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); reset(); }}
-            style={s.newChatBtn}
-          >
-            <Text style={s.newChatText}>New chat</Text>
-          </Pressable>
+
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setHistoryOpen(true);
+              }}
+              disabled={loading}
+              style={({ pressed }) => [
+                styles.iconBtn,
+                { opacity: pressed || loading ? 0.75 : 1 },
+              ]}
+            >
+              <Feather name="clock" size={15} color="rgba(255,255,255,0.68)" />
+            </Pressable>
+            <Pressable
+              onPress={handleNewChat}
+              disabled={loading}
+              style={({ pressed }) => [
+                styles.newChatBtn,
+                { opacity: pressed || loading ? 0.75 : 1 },
+              ]}
+            >
+              <Text style={styles.newChatText}>New chat</Text>
+            </Pressable>
+          </View>
         </View>
 
-        {/* Messages */}
         <FlatList
           ref={flatRef}
+          key={activeConversation?.id ?? "empty-chat"}
           data={chatMessages}
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => <Bubble msg={item} />}
-          contentContainerStyle={s.messages}
+          contentContainerStyle={styles.messages}
           onContentSizeChange={scrollDown}
           showsVerticalScrollIndicator={false}
           ListFooterComponent={
             <>
               {loading && (
-                <View style={s.typingRow}>
-                  <View style={b.avatarWrap}>
-                    <Image source={require("@/assets/images/sage-logo.png")} style={b.avatarImg} resizeMode="contain" />
+                <View style={styles.typingRow}>
+                  <View style={bubbleStyles.avatarWrap}>
+                    <Image source={require("@/assets/images/sage-logo.png")} style={bubbleStyles.avatarImg} resizeMode="contain" />
                   </View>
-                  <View style={s.typingBubble}>
+                  <View style={styles.typingBubble}>
                     <TypingDots />
                   </View>
                 </View>
               )}
 
               {!!error && (
-                <View style={s.errorBox}>
-                  <Text style={s.errorText}>{error}</Text>
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
                   <Pressable onPress={() => setError("")}>
-                    <Text style={s.errorDismiss}>Dismiss</Text>
+                    <Text style={styles.errorDismiss}>Dismiss</Text>
                   </Pressable>
                 </View>
               )}
 
-              {/* Suggestion chips — shown only at the start */}
               {showSuggest && chatMessages.length <= 1 && !loading && (
-                <View style={s.suggestWrap}>
-                  <Text style={s.suggestLabel}>Or start with a topic</Text>
-                  <View style={s.chips}>
-                    {SUGGESTIONS.map((sg) => (
+                <View style={styles.suggestWrap}>
+                  <Text style={styles.suggestLabel}>Or start with a topic</Text>
+                  <View style={styles.chips}>
+                    {SUGGESTIONS.map((suggestion) => (
                       <Pressable
-                        key={sg}
-                        onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); send(sg); }}
-                        style={({ pressed }) => [s.chip, { opacity: pressed ? 0.7 : 1 }]}
+                        key={suggestion}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          send(suggestion);
+                        }}
+                        style={({ pressed }) => [styles.chip, { opacity: pressed ? 0.7 : 1 }]}
                       >
-                        <Text style={s.chipText}>{sg}</Text>
+                        <Text style={styles.chipText}>{suggestion}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -445,18 +635,15 @@ export default function SageScreen() {
           }
         />
 
-        {/* Input */}
         <ChatInputBar onSend={send} loading={loading} bottomPad={bottomPad} />
       </KeyboardAvoidingView>
     </LinearGradient>
   );
 }
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
-const s = StyleSheet.create({
+const styles = StyleSheet.create({
   root: { flex: 1 },
   flex: { flex: 1 },
-
   orb: {
     position: "absolute",
     top: -80,
@@ -467,7 +654,44 @@ const s = StyleSheet.create({
     backgroundColor: ACCENT,
     pointerEvents: "none",
   } as never,
-
+  historyBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    justifyContent: "flex-start",
+    paddingTop: Platform.OS === "web" ? 80 : 92,
+    paddingHorizontal: 16,
+  },
+  historySheet: {
+    maxHeight: "72%",
+    borderRadius: 22,
+    backgroundColor: "rgba(10,10,18,0.97)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 8,
+  },
+  historyHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 4,
+    paddingBottom: 12,
+  },
+  historyTitle: {
+    color: "#fff",
+    fontSize: 16,
+    fontFamily: "Inter_600SemiBold",
+  },
+  historyNew: {
+    color: ACCENT,
+    fontSize: 13,
+    fontFamily: "Inter_600SemiBold",
+  },
+  historyList: {
+    gap: 10,
+    paddingBottom: 10,
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -478,18 +702,38 @@ const s = StyleSheet.create({
     borderBottomColor: "rgba(255,255,255,0.07)",
     backgroundColor: "rgba(8,8,16,0.85)",
   },
-  headerLeft: { flexDirection: "row", alignItems: "center", gap: 12 },
+  headerLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
+  headerMeta: { flex: 1 },
   avatarLg: {
-    width: 46, height: 46, borderRadius: 23,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     backgroundColor: "rgba(99,210,170,0.18)",
     borderWidth: 1,
-    alignItems: "center", justifyContent: "center",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  avatarLgImg:     { width: 28, height: 28 },
-  headerName:      { fontSize: 17, color: "#fff", fontFamily: "Inter_600SemiBold" },
+  avatarLgImg: { width: 28, height: 28 },
+  headerName: { fontSize: 17, color: "#fff", fontFamily: "Inter_600SemiBold" },
   headerStatusRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
-  statusDot:       { width: 6, height: 6, borderRadius: 3, backgroundColor: ACCENT },
-  headerSub:       { fontSize: 11, color: "rgba(255,255,255,0.4)", fontFamily: "Inter_400Regular" },
+  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: ACCENT },
+  headerSub: {
+    flex: 1,
+    fontSize: 11,
+    color: "rgba(255,255,255,0.4)",
+    fontFamily: "Inter_400Regular",
+  },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.05)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+  },
   newChatBtn: {
     backgroundColor: "rgba(255,255,255,0.05)",
     borderWidth: 1,
@@ -499,11 +743,9 @@ const s = StyleSheet.create({
     paddingHorizontal: 13,
   },
   newChatText: { fontSize: 11, color: "rgba(255,255,255,0.4)", fontFamily: "Inter_400Regular" },
-
   messages: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8, gap: 13 },
-
-  typingRow:   { flexDirection: "row", gap: 8, alignItems: "flex-end" },
-  typingBubble:{
+  typingRow: { flexDirection: "row", gap: 8, alignItems: "flex-end" },
+  typingBubble: {
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 18,
@@ -512,7 +754,6 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.09)",
   },
-
   errorBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -524,20 +765,39 @@ const s = StyleSheet.create({
     padding: 12,
     marginTop: 4,
   },
-  errorText:    { flex: 1, fontSize: 13, color: "#E07B7B", fontFamily: "Inter_400Regular" },
-  errorDismiss: { fontSize: 12, color: "#E07B7B", fontFamily: "Inter_400Regular", textDecorationLine: "underline", marginLeft: 8 },
-
-  suggestWrap:  { marginTop: 12, alignItems: "center", gap: 10 },
-  suggestLabel: { fontSize: 10, letterSpacing: 2, color: "rgba(255,255,255,0.3)", fontFamily: "Inter_500Medium", textTransform: "uppercase" },
-  chips:        { flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    color: "#E07B7B",
+    fontFamily: "Inter_400Regular",
+  },
+  errorDismiss: {
+    fontSize: 12,
+    color: "#E07B7B",
+    fontFamily: "Inter_400Regular",
+    textDecorationLine: "underline",
+    marginLeft: 8,
+  },
+  suggestWrap: { marginTop: 12, alignItems: "center", gap: 10 },
+  suggestLabel: {
+    fontSize: 10,
+    letterSpacing: 2,
+    color: "rgba(255,255,255,0.3)",
+    fontFamily: "Inter_500Medium",
+    textTransform: "uppercase",
+  },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" },
   chip: {
     paddingVertical: 7,
     paddingHorizontal: 14,
-    backgroundColor: ACCENT + "14",
+    backgroundColor: `${ACCENT}14`,
     borderWidth: 1,
-    borderColor: ACCENT + "33",
+    borderColor: `${ACCENT}33`,
     borderRadius: 40,
   },
-  chipText: { fontSize: 12, color: "rgba(255,255,255,0.65)", fontFamily: "Inter_400Regular" },
-
+  chipText: {
+    fontSize: 12,
+    color: "rgba(255,255,255,0.65)",
+    fontFamily: "Inter_400Regular",
+  },
 });

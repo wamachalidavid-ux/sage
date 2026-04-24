@@ -32,7 +32,7 @@ export default function InsightsScreen() {
     moodEntries,
     journalEntries,
     challengeEntries,
-    chatMessages,
+    chatConversations,
     sleepEntries,
     avgMood,
     dayStreak,
@@ -77,6 +77,13 @@ export default function InsightsScreen() {
     (sum, e) => sum + e.body.split(/\s+/).filter(Boolean).length,
     0
   );
+  const totalChatUserMessages = chatConversations.reduce(
+    (sum, conversation) => sum + conversation.messages.filter((m) => m.role === "user").length,
+    0
+  );
+  const totalChatThreads = chatConversations.filter((conversation) =>
+    conversation.messages.some((m) => m.role === "user")
+  ).length;
 
   const lastCheckIn = moodEntries[0]
     ? new Date(moodEntries[0].createdAt).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })
@@ -108,9 +115,8 @@ export default function InsightsScreen() {
     if (challengeEntries.length > 0) {
       parts.push(`You've reframed ${challengeEntries.length} challenging thought${challengeEntries.length > 1 ? "s" : ""} — this cognitive work builds emotional resilience over time.`);
     }
-    if (chatMessages.length > 0) {
-      const userMessages = chatMessages.filter((m) => m.role === "user").length;
-      parts.push(`You've had ${userMessages} conversation${userMessages > 1 ? "s" : ""} with Sage, suggesting you're actively engaging with your inner world.`);
+    if (totalChatThreads > 0) {
+      parts.push(`You've opened ${totalChatThreads} chat thread${totalChatThreads > 1 ? "s" : ""} with Sage and sent ${totalChatUserMessages} message${totalChatUserMessages > 1 ? "s" : ""}, suggesting you're actively engaging with your inner world.`);
     }
     if (highPct > 50) {
       parts.push(`Over ${highPct}% of your moods have been in the 'great' range — that's something to acknowledge and build on.`);
@@ -261,7 +267,7 @@ export default function InsightsScreen() {
                 { label: "Thoughts reframed", count: challengeEntries.length, icon: "zap" as const, last: null },
                 { label: "Words journalled", count: journalWords, icon: "edit-3" as const, last: null },
                 { label: "Sleep reflections", count: sleepEntries.length, icon: "moon" as const, last: lastSleep },
-                { label: "Sage conversations", count: chatMessages.filter((m) => m.role === "user").length, icon: "message-circle" as const, last: null },
+                { label: "Sage conversations", count: totalChatThreads, icon: "message-circle" as const, last: null },
               ].map((a) => (
                 <View key={a.label} style={[styles.activityRow, { borderBottomColor: colors.border }]}>
                   <View style={[styles.activityIcon, { backgroundColor: colors.muted }]}>
