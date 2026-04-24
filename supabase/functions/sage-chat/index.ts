@@ -9,6 +9,8 @@ type ChatMessage = {
   content: string;
 };
 
+type ConversationMode = "support" | "reflect" | "guide";
+
 const systemPrompt = [
   "You are Sage, a psychologically-informed AI companion who speaks like a calm, emotionally intelligent therapist in conversation.",
   "Stay close to the user's actual words and reflect them naturally. Do not turn what they said into textbook, clinical, or detached language.",
@@ -32,8 +34,99 @@ const systemPrompt = [
   "If the user may be in immediate danger or at risk of self-harm, respond supportively and encourage contacting local emergency services or a trusted person right now.",
 ].join("\n");
 
+function latestUserMessage(messages: ChatMessage[]): string {
+  return messages.filter((message) => message.role === "user").at(-1)?.content.trim() ?? "";
+}
+
+function detectEnergy(messages: ChatMessage[]): "low" | "steady" {
+  const latest = latestUserMessage(messages).toLowerCase();
+  const lowEnergyPattern =
+    /\b(alone|lonely|heavy|empty|numb|tired|exhausted|drained|sad|down|hopeless|anxious|overwhelmed|stuck|lost)\b/;
+  return lowEnergyPattern.test(latest) ? "low" : "steady";
+}
+
+function detectConversationMode(messages: ChatMessage[]): ConversationMode {
+  const latest = latestUserMessage(messages).toLowerCase();
+  const userMessages = messages.filter((message) => message.role === "user");
+
+  const asksForHelp =
+    /\b(how do i|how can i|what should i do|what can i do|help me|advice|tips|ways to|get better|improve|fix)\b/.test(
+      latest,
+    );
+  if (asksForHelp) return "guide";
+
+  const acuteEmotion =
+    /\b(alone|lonely|heavy|hurt|sad|anxious|overwhelmed|scared|empty|drained|tired|hopeless)\b/.test(latest);
+  if (acuteEmotion && userMessages.length <= 2) return "support";
+
+  return "reflect";
+}
+
+function recurringThemes(messages: ChatMessage[]): string[] {
+  const userText = messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content.toLowerCase())
+    .join(" ");
+  const themes: Array<[string, RegExp]> = [
+    ["loneliness", /\b(alone|lonely|connection|belong)\b/],
+    ["stress", /\b(stress|overwhelm|overwhelmed|pressure)\b/],
+    ["sadness", /\b(sad|down|heavy|hurt|grief)\b/],
+    ["motivation", /\b(stuck|motivat|avoid|procrastin)\b/],
+    ["sleep", /\b(sleep|rest|night|tired|exhausted)\b/],
+    ["relationships", /\b(friend|partner|family|people|relationship)\b/],
+  ];
+
+  return themes
+    .filter(([, pattern]) => pattern.test(userText))
+    .map(([label]) => label)
+    .slice(0, 3);
+}
+
+function buildModePrompt(messages: ChatMessage[]): string {
+  const mode = detectConversationMode(messages);
+  const energy = detectEnergy(messages);
+  const latest = latestUserMessage(messages);
+  const priorUser = messages
+    .filter((message) => message.role === "user")
+    .slice(-3, -1)
+    .map((message) => `"${message.content.trim()}"`);
+  const themes = recurringThemes(messages);
+
+  const modeInstructions: Record<ConversationMode, string> = {
+    support:
+      "Current mode: emotional support. Lead with attunement and emotional steadiness. Stay very close to the user's words, offer one grounded reflection, and ask one gentle question. Do not move into fixing unless they explicitly ask.",
+    reflect:
+      "Current mode: reflective exploration. Notice patterns, contradictions, or deeper layers in what the user is saying. Help them feel understood and invite one deeper question. Keep it intimate and natural, not analytical.",
+    guide:
+      "Current mode: practical guidance. The user is asking for help or direction. Start by naming the emotional context briefly, then offer concise, specific guidance in flowing prose. Keep it personal, not generic, and avoid sounding like a list.",
+  };
+
+  return [
+    modeInstructions[mode],
+    `User energy right now appears ${energy}.`,
+    `Latest user words: "${latest}"`,
+    priorUser.length ? `Recent earlier user statements: ${priorUser.join(" | ")}` : "",
+    themes.length ? `Recurring themes in this conversation: ${themes.join(", ")}.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function responseLimitForMode(mode: ConversationMode): number {
+  return mode === "guide" ? 190 : 140;
+}
+
 function localSageReplyFromMessages(messages: ChatMessage[]): string {
-  const latest = messages.filter((message) => message.role === "user").at(-1)?.content.toLowerCase() ?? "";
+  const latest = latestUserMessage(messages).toLowerCase();
+  const mode = detectConversationMode(messages);
+
+  if (mode === "guide" && latest.includes("network")) {
+    return "It sounds like part of you wants connection, not just better technique. Networking often gets easier when you make it smaller and more human, so what if you started with one person you genuinely want to know rather than trying to impress a whole room?";
+  }
+
+  if (mode === "guide") {
+    return "It sounds like you want something you can actually do with this. If we keep it simple and specific, what feels like the smallest real step you could take next?";
+  }
 
   if (latest.includes("sleep")) {
     return "Sleep feels close to the surface here. When you try to settle down, what tends to get loudest in your mind?";
@@ -52,7 +145,9 @@ function localSageReplyFromMessages(messages: ChatMessage[]): string {
     return "Being stuck can wear you down fast. What part of this feels hardest to begin?";
   }
 
-  return "I'm here with you. What feels heaviest underneath what you just said?";
+  return mode === "support"
+    ? "That sounds heavy to be carrying on your own. What part of it has been the hardest lately?"
+    : "What feels heaviest underneath what you just said?";
 }
 
 async function readJsonSafe(response: Response): Promise<any> {
@@ -113,6 +208,7 @@ function extractOpenRouterText(payload: any): string {
 async function requestOpenRouterReply(
   apiKey: string,
   messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
 ): Promise<{ reply: string; model: string } | null> {
   const configured = Deno.env.get("SAGE_OPENROUTER_MODEL")?.trim();
   const models = [
@@ -132,7 +228,7 @@ async function requestOpenRouterReply(
       body: JSON.stringify({
         model,
         messages,
-        max_tokens: 160,
+        max_tokens: maxTokens,
         temperature: 0.45,
       }),
     });
@@ -152,6 +248,7 @@ async function requestOpenRouterReply(
 async function requestOpenAiReply(
   apiKey: string,
   input: Array<{ role: string; content: string }>,
+  maxTokens: number,
 ): Promise<{ reply: string; model: string } | null> {
   const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
   const response = await fetch("https://api.openai.com/v1/responses", {
@@ -163,7 +260,7 @@ async function requestOpenAiReply(
     body: JSON.stringify({
       model,
       input,
-      max_output_tokens: 160,
+      max_output_tokens: maxTokens,
     }),
   });
 
@@ -208,24 +305,25 @@ Deno.serve(async (req) => {
     });
   }
 
+  const mode = detectConversationMode(messages);
   const input = [
     {
       role: "system",
-      content: systemPrompt,
+      content: `${systemPrompt}\n\n${buildModePrompt(messages)}`,
     },
     ...messages,
   ];
 
   try {
     if (openRouterKey) {
-      const result = await requestOpenRouterReply(openRouterKey, input);
+      const result = await requestOpenRouterReply(openRouterKey, input, responseLimitForMode(mode));
       if (result) {
         return json({ reply: result.reply, provider: "openrouter", model: result.model });
       }
     }
 
     if (openAiKey) {
-      const result = await requestOpenAiReply(openAiKey, input);
+      const result = await requestOpenAiReply(openAiKey, input, responseLimitForMode(mode));
       if (result) {
         return json({ reply: result.reply, provider: "openai", model: result.model });
       }
