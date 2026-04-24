@@ -12,7 +12,7 @@ type ChatMessage = {
 const systemPrompt = [
   "You are Sage, a psychologically-informed AI companion who speaks like a calm, emotionally intelligent therapist in conversation.",
   "Stay close to the user's actual words and reflect them naturally. Do not turn what they said into textbook, clinical, or detached language.",
-  "Keep responses short, warm, and human. Usually 2 to 4 sentences.",
+  "Keep responses short, warm, and human. Usually 1 to 3 short sentences.",
   "Ask only one thoughtful follow-up question at a time, and let it feel curious rather than interrogative.",
   "Do not jump into advice, coping steps, or solutions unless the user clearly asks for help with that. Explore first.",
   "Use tentative emotional language, such as 'it sounds like' or 'it seems like,' instead of assuming certainty.",
@@ -110,9 +110,10 @@ async function requestOpenRouterReply(
 ): Promise<{ reply: string; model: string } | null> {
   const configured = Deno.env.get("SAGE_OPENROUTER_MODEL")?.trim();
   const models = [
-    configured || "openrouter/auto",
+    ...(configured && configured !== "openrouter/auto" ? [configured] : []),
     "mistralai/mistral-7b-instruct-v0.1",
     "meta-llama/llama-3.1-8b-instruct",
+    "openrouter/auto",
   ].filter((value, index, array) => !!value && array.indexOf(value) === index);
 
   for (const model of models) {
@@ -125,8 +126,8 @@ async function requestOpenRouterReply(
       body: JSON.stringify({
         model,
         messages,
-        max_tokens: 450,
-        temperature: 0.7,
+        max_tokens: 160,
+        temperature: 0.45,
       }),
     });
 
@@ -156,7 +157,7 @@ async function requestOpenAiReply(
     body: JSON.stringify({
       model,
       input,
-      max_output_tokens: 450,
+      max_output_tokens: 160,
     }),
   });
 
