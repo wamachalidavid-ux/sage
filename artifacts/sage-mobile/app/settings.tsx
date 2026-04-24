@@ -1,6 +1,7 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
+import * as SecureStore from "expo-secure-store";
 import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
@@ -28,12 +29,14 @@ import { useSage } from "@/context/SageContext";
 import { useAppLock } from "@/context/AppLockContext";
 import { useColors } from "@/hooks/useColors";
 import { THEMES } from "@/constants/themes";
+import { copyIntoPrivateMedia } from "@/utils/privateStorage";
+import { LEGAL_DOCUMENT_LIST, LegalDocumentSlug } from "@/constants/legalDocuments";
 
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { themeId, setThemeId } = useTheme();
-  const { userProfile, setUserName, setUserPhoto, avgMood, dayStreak, totalEntries } = useSage();
+  const { userProfile, setUserName, setUserPhoto, clearAllLocalData, avgMood, dayStreak, totalEntries } = useSage();
   const { lockEnabled, lockType, enablePinLock, enableBiometricLock, disableLock } = useAppLock();
 
   const topPad = Platform.OS === "web" ? 16 : insets.top + 16;
@@ -102,7 +105,8 @@ export default function SettingsScreen() {
         quality: 0.8,
       });
       if (!result.canceled && result.assets[0]) {
-        setUserPhoto(result.assets[0].uri);
+        const privatePhotoUri = await copyIntoPrivateMedia(result.assets[0].uri, "profile_photo", "jpg");
+        setUserPhoto(privatePhotoUri);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     } catch {
@@ -171,6 +175,52 @@ export default function SettingsScreen() {
   async function handleDisableLock() {
     await disableLock();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }
+
+  function openLegalDoc(slug: LegalDocumentSlug) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push(`/legal/${slug}` as never);
+  }
+
+  async function runDeleteLocalData() {
+    await clearAllLocalData();
+    await Promise.all([
+      SecureStore.deleteItemAsync("sage_auth_email").catch(() => {}),
+      SecureStore.deleteItemAsync("sage_auth_password").catch(() => {}),
+      SecureStore.deleteItemAsync("sage_auth_name").catch(() => {}),
+      AsyncStorage.removeItem("sage_profile").catch(() => {}),
+      AsyncStorage.removeItem("sage_onboarding_prefs").catch(() => {}),
+    ]);
+    setNameInput("");
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Alert.alert("Local data deleted", "Your private journals, check-ins, sleep logs, chat history, and profile media were removed from this device.");
+  }
+
+  function handleDeleteLocalData() {
+    const message =
+      "This removes local journals, check-ins, sleep entries, private media, chat history, and profile details stored on this device. Your account itself will not be deleted.";
+
+    if (Platform.OS === "web") {
+      if (window.confirm(message)) {
+        runDeleteLocalData().catch(() => {
+          Alert.alert("Could not delete data", "Please try again.");
+        });
+      }
+      return;
+    }
+
+    Alert.alert("Delete local data", message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          runDeleteLocalData().catch(() => {
+            Alert.alert("Could not delete data", "Please try again.");
+          });
+        },
+      },
+    ]);
   }
 
   return (
@@ -509,6 +559,67 @@ export default function SettingsScreen() {
 
         {/* ── Feedback ──────────────────────────────── */}
         <Text style={[styles.groupTitle, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+          PRIVACY & LEGAL
+        </Text>
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.legalHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+            Review how Sage handles local storage, AI support, and account use.
+          </Text>
+          {LEGAL_DOCUMENT_LIST.map((doc, index) => (
+            <Pressable
+              key={doc.slug}
+              onPress={() => openLegalDoc(doc.slug)}
+              style={({ pressed }) => [
+                styles.legalRow,
+                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+                { opacity: pressed ? 0.8 : 1 },
+              ]}
+            >
+              <View style={[styles.legalIcon, { backgroundColor: colors.primary + "18" }]}>
+                <Feather name="file-text" size={16} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.legalTitle, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+                  {doc.title}
+                </Text>
+                <Text style={[styles.legalSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+                  Updated {doc.updatedAt}
+                </Text>
+              </View>
+              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={[styles.groupTitle, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+          DATA CONTROL
+        </Text>
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.deleteHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+            Remove private records stored on this device without deleting your account.
+          </Text>
+          <Pressable
+            onPress={handleDeleteLocalData}
+            style={({ pressed }) => [
+              styles.deleteRow,
+              { backgroundColor: colors.destructive + "12", borderColor: colors.destructive, opacity: pressed ? 0.8 : 1 },
+            ]}
+          >
+            <View style={[styles.deleteIcon, { backgroundColor: colors.destructive + "20" }]}>
+              <Feather name="trash-2" size={16} color={colors.destructive} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.deleteTitle, { color: colors.destructive, fontFamily: "Inter_600SemiBold" }]}>
+                Delete Local Data
+              </Text>
+              <Text style={[styles.deleteSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+                Journals, check-ins, chat history, sleep logs, and private media
+              </Text>
+            </View>
+          </Pressable>
+        </View>
+
+        <Text style={[styles.groupTitle, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
           FEEDBACK
         </Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -725,6 +836,41 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
   },
   reminderActiveTxt: { fontSize: 12, flex: 1, lineHeight: 16 },
+  legalHint: { fontSize: 13, lineHeight: 18 },
+  legalRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 14,
+  },
+  legalIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  legalTitle: { fontSize: 14 },
+  legalSub: { fontSize: 12, marginTop: 2 },
+  deleteHint: { fontSize: 13, lineHeight: 18 },
+  deleteRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  deleteIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deleteTitle: { fontSize: 14 },
+  deleteSub: { fontSize: 12, marginTop: 2, lineHeight: 17 },
   // ── Feedback ─────────────────────────────────────
   feedbackHint: { fontSize: 13, lineHeight: 18 },
   feedbackInput: {

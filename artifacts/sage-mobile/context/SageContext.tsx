@@ -7,6 +7,14 @@ import React, {
   useState,
 } from "react";
 import { refreshRemindersIfNeeded } from "@/services/NotificationService";
+import {
+  clearPrivateStorage,
+  copyIntoPrivateMedia,
+  deletePrivateFile,
+  isPrivateAppUri,
+  readPrivateJsonOrNull,
+  writePrivateJson,
+} from "@/utils/privateStorage";
 
 export interface MoodEntry {
   id: string;
@@ -83,6 +91,7 @@ interface SageContextType {
   addSleepEntry: (entry: Omit<SleepEntry, "id" | "createdAt">) => void;
   setUserName: (name: string) => void;
   setUserPhoto: (uri: string | null) => void;
+  clearAllLocalData: () => Promise<void>;
   avgMood: number;
   dayStreak: number;
   totalEntries: number;
@@ -99,6 +108,15 @@ const KEYS = {
   chatActive: "sage_chat_active",
   sleep: "sage_sleep_entries",
   profile: "sage_user_profile",
+};
+
+const FILES = {
+  mood: "mood-entries.json",
+  journal: "journal-entries.json",
+  challenges: "challenge-entries.json",
+  chat: "chat-state.json",
+  sleep: "sleep-entries.json",
+  profile: "profile.json",
 };
 
 function generateId(): string {
@@ -166,6 +184,30 @@ function normalizeChatConversations(value: unknown): ChatConversation[] {
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 }
 
+type ChatStore = {
+  conversations: ChatConversation[];
+  activeChatId: string | null;
+};
+
+async function migrateLegacyJson<T>(fileName: string, legacyKey: string): Promise<T | null> {
+  const existing = await readPrivateJsonOrNull<T>(fileName);
+  if (existing !== null) return existing;
+
+  const legacy = await AsyncStorage.getItem(legacyKey);
+  if (!legacy) return null;
+
+  const parsed = JSON.parse(legacy) as T;
+  await writePrivateJson(fileName, parsed);
+  await AsyncStorage.removeItem(legacyKey).catch(() => {});
+  return parsed;
+}
+
+function persistPrivateJson(fileName: string, value: unknown, label: string) {
+  writePrivateJson(fileName, value).catch((e) => {
+    if (__DEV__) console.warn(`[SageContext] Failed to save ${label}:`, e);
+  });
+}
+
 function calcStreak(entries: MoodEntry[]): number {
   if (!entries.length) return 0;
   const sorted = [...entries].sort(
@@ -201,46 +243,64 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile>({ name: "", photoUri: null });
 
   const persistChats = useCallback((conversations: ChatConversation[], nextActiveChatId: string | null) => {
-    const writes: Promise<void>[] = [
-      AsyncStorage.setItem(KEYS.chatConversations, JSON.stringify(conversations)),
-    ];
-
-    if (nextActiveChatId) {
-      writes.push(AsyncStorage.setItem(KEYS.chatActive, nextActiveChatId));
-    } else {
-      writes.push(AsyncStorage.removeItem(KEYS.chatActive));
-    }
-
-    Promise.all(writes).catch((e) => {
-      if (__DEV__) console.warn("[SageContext] Failed to save chats:", e);
-    });
+    persistPrivateJson(
+      FILES.chat,
+      { conversations, activeChatId: nextActiveChatId } satisfies ChatStore,
+      "chats"
+    );
   }, []);
 
   useEffect(() => {
     async function load() {
       try {
-        const [m, j, c, legacyChat, storedChats, storedActiveChat, s, p] = await Promise.all([
-          AsyncStorage.getItem(KEYS.mood),
-          AsyncStorage.getItem(KEYS.journal),
-          AsyncStorage.getItem(KEYS.challenges),
-          AsyncStorage.getItem(KEYS.chatLegacy),
-          AsyncStorage.getItem(KEYS.chatConversations),
-          AsyncStorage.getItem(KEYS.chatActive),
-          AsyncStorage.getItem(KEYS.sleep),
-          AsyncStorage.getItem(KEYS.profile),
+        const [
+          storedMood,
+          storedJournal,
+          storedChallenges,
+          storedSleep,
+          storedProfile,
+          storedChatState,
+        ] = await Promise.all([
+          migrateLegacyJson<MoodEntry[]>(FILES.mood, KEYS.mood),
+          migrateLegacyJson<JournalEntry[]>(FILES.journal, KEYS.journal),
+          migrateLegacyJson<ChallengeEntry[]>(FILES.challenges, KEYS.challenges),
+          migrateLegacyJson<SleepEntry[]>(FILES.sleep, KEYS.sleep),
+          migrateLegacyJson<UserProfile>(FILES.profile, KEYS.profile),
+          readPrivateJsonOrNull<ChatStore>(FILES.chat),
         ]);
-        if (m) setMoodEntries(JSON.parse(m));
-        if (j) setJournalEntries(JSON.parse(j));
-        if (c) setChallengeEntries(JSON.parse(c));
-        const parsedStoredChats = storedChats ? normalizeChatConversations(JSON.parse(storedChats)) : [];
-        if (parsedStoredChats.length > 0) {
-          setChatConversations(parsedStoredChats);
+
+        if (storedMood) setMoodEntries(storedMood);
+        if (storedJournal) setJournalEntries(storedJournal);
+        if (storedChallenges) setChallengeEntries(storedChallenges);
+        if (storedSleep) setSleepEntries(storedSleep);
+
+        if (storedChatState?.conversations?.length) {
+          const parsedStoredChats = normalizeChatConversations(storedChatState.conversations);
           const nextActiveChatId =
-            storedActiveChat && parsedStoredChats.some((conversation) => conversation.id === storedActiveChat)
-              ? storedActiveChat
-              : parsedStoredChats[0].id;
+            storedChatState.activeChatId && parsedStoredChats.some((conversation) => conversation.id === storedChatState.activeChatId)
+              ? storedChatState.activeChatId
+              : parsedStoredChats[0]?.id ?? null;
+          setChatConversations(parsedStoredChats);
           setActiveChatId(nextActiveChatId);
         } else {
+          const [legacyChat, storedChats, storedActiveChat] = await Promise.all([
+            AsyncStorage.getItem(KEYS.chatLegacy),
+            AsyncStorage.getItem(KEYS.chatConversations),
+            AsyncStorage.getItem(KEYS.chatActive),
+          ]);
+          const parsedStoredChats = storedChats ? normalizeChatConversations(JSON.parse(storedChats)) : [];
+          if (parsedStoredChats.length > 0) {
+            const nextActiveChatId =
+              storedActiveChat && parsedStoredChats.some((conversation) => conversation.id === storedActiveChat)
+                ? storedActiveChat
+                : parsedStoredChats[0].id;
+            setChatConversations(parsedStoredChats);
+            setActiveChatId(nextActiveChatId);
+            await writePrivateJson(FILES.chat, {
+              conversations: parsedStoredChats,
+              activeChatId: nextActiveChatId,
+            } satisfies ChatStore);
+          } else {
           const legacyMessages = legacyChat ? (JSON.parse(legacyChat) as ChatMessage[]) : [];
           const migratedConversation = createChatConversation(
             Array.isArray(legacyMessages)
@@ -250,10 +310,23 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
           setChatConversations([migratedConversation]);
           setActiveChatId(migratedConversation.id);
           persistChats([migratedConversation], migratedConversation.id);
+          }
+          await Promise.all([
+            AsyncStorage.removeItem(KEYS.chatLegacy).catch(() => {}),
+            AsyncStorage.removeItem(KEYS.chatConversations).catch(() => {}),
+            AsyncStorage.removeItem(KEYS.chatActive).catch(() => {}),
+          ]);
         }
-        if (s) setSleepEntries(JSON.parse(s));
-        if (p) {
-          const profile = JSON.parse(p);
+
+        if (storedProfile) {
+          let profile = storedProfile;
+          if (profile.photoUri && !isPrivateAppUri(profile.photoUri) && !profile.photoUri.startsWith("http")) {
+            try {
+              const privatePhoto = await copyIntoPrivateMedia(profile.photoUri, "profile_photo", "jpg");
+              profile = { ...profile, photoUri: privatePhoto };
+              await writePrivateJson(FILES.profile, profile);
+            } catch {}
+          }
           setUserProfile(profile);
           refreshRemindersIfNeeded(profile.name).catch(() => {});
         } else {
@@ -270,9 +343,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     const entry: MoodEntry = { id: generateId(), mood, note, createdAt: new Date().toISOString() };
     setMoodEntries((prev) => {
       const next = [entry, ...prev];
-      AsyncStorage.setItem(KEYS.mood, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save mood:", e);
-      });
+      persistPrivateJson(FILES.mood, next, "mood");
       return next;
     });
   }, []);
@@ -281,9 +352,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     const entry: JournalEntry = { id: generateId(), title, body, createdAt: new Date().toISOString(), type: "text" };
     setJournalEntries((prev) => {
       const next = [entry, ...prev];
-      AsyncStorage.setItem(KEYS.journal, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save journal:", e);
-      });
+      persistPrivateJson(FILES.journal, next, "journal");
       return next;
     });
   }, []);
@@ -301,19 +370,21 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     };
     setJournalEntries((prev) => {
       const next = [entry, ...prev];
-      AsyncStorage.setItem(KEYS.journal, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save audio journal:", e);
-      });
+      persistPrivateJson(FILES.journal, next, "audio journal");
       return next;
     });
   }, []);
 
   const deleteJournalEntry = useCallback((id: string) => {
     setJournalEntries((prev) => {
+      const target = prev.find((entry) => entry.id === id);
+      if (target?.audioPath) {
+        deletePrivateFile(target.audioPath).catch((e) => {
+          if (__DEV__) console.warn("[SageContext] Failed to delete audio file:", e);
+        });
+      }
       const next = prev.filter((e) => e.id !== id);
-      AsyncStorage.setItem(KEYS.journal, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to delete journal entry:", e);
-      });
+      persistPrivateJson(FILES.journal, next, "journal");
       return next;
     });
   }, []);
@@ -322,9 +393,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     const entry: ChallengeEntry = { id: generateId(), thought, reframe, createdAt: new Date().toISOString() };
     setChallengeEntries((prev) => {
       const next = [entry, ...prev];
-      AsyncStorage.setItem(KEYS.challenges, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save challenge:", e);
-      });
+      persistPrivateJson(FILES.challenges, next, "challenge");
       return next;
     });
   }, []);
@@ -386,9 +455,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
     const full: SleepEntry = { ...entry, id: generateId(), createdAt: new Date().toISOString() };
     setSleepEntries((prev) => {
       const next = [full, ...prev];
-      AsyncStorage.setItem(KEYS.sleep, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save sleep:", e);
-      });
+      persistPrivateJson(FILES.sleep, next, "sleep");
       return next;
     });
   }, []);
@@ -396,22 +463,48 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
   const setUserName = useCallback((name: string) => {
     setUserProfile((prev) => {
       const next = { ...prev, name };
-      AsyncStorage.setItem(KEYS.profile, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save profile:", e);
-      });
+      persistPrivateJson(FILES.profile, next, "profile");
       return next;
     });
   }, []);
 
   const setUserPhoto = useCallback((uri: string | null) => {
     setUserProfile((prev) => {
+      if (prev.photoUri && prev.photoUri !== uri) {
+        deletePrivateFile(prev.photoUri).catch((e) => {
+          if (__DEV__) console.warn("[SageContext] Failed to delete old photo:", e);
+        });
+      }
       const next = { ...prev, photoUri: uri };
-      AsyncStorage.setItem(KEYS.profile, JSON.stringify(next)).catch((e) => {
-        if (__DEV__) console.warn("[SageContext] Failed to save photo:", e);
-      });
+      persistPrivateJson(FILES.profile, next, "photo");
       return next;
     });
   }, []);
+
+  const clearAllLocalData = useCallback(async () => {
+    const freshConversation = createChatConversation();
+    await clearPrivateStorage();
+    await Promise.all([
+      AsyncStorage.removeItem(KEYS.mood).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.journal).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.challenges).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.chatLegacy).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.chatConversations).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.chatActive).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.sleep).catch(() => {}),
+      AsyncStorage.removeItem(KEYS.profile).catch(() => {}),
+    ]);
+
+    setMoodEntries([]);
+    setJournalEntries([]);
+    setChallengeEntries([]);
+    setSleepEntries([]);
+    setUserProfile({ name: "", photoUri: null });
+    setChatConversations([freshConversation]);
+    setActiveChatId(freshConversation.id);
+    persistChats([freshConversation], freshConversation.id);
+    refreshRemindersIfNeeded(null).catch(() => {});
+  }, [persistChats]);
 
   const avgMood =
     moodEntries.length > 0
@@ -446,6 +539,7 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
         addSleepEntry,
         setUserName,
         setUserPhoto,
+        clearAllLocalData,
         avgMood,
         dayStreak,
         totalEntries,

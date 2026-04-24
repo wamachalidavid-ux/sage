@@ -55,6 +55,10 @@ function MainApp() {
             name="insights"
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
           />
+          <Stack.Screen
+            name="legal/[slug]"
+            options={{ presentation: "modal", animation: "slide_from_bottom" }}
+          />
         </Stack>
       </AppLockGate>
     </AppLockProvider>

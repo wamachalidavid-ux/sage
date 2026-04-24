@@ -20,16 +20,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSage, JournalEntry } from "@/context/SageContext";
 import { useColors } from "@/hooks/useColors";
-import { supabase, supabaseConfigured } from "@/lib/supabase";
 import {
   requestAudioPermission,
   startRecording,
   stopRecording,
-  uploadAudioJournal,
   copyAudioJournalLocally,
-  getSignedAudioUrl,
-  saveAudioJournalEntry,
-  saveTextJournalEntry,
   formatDuration,
 } from "@/utils/audioRecorder";
 
@@ -76,7 +71,6 @@ function AudioPlaybackModal({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [scrubberWidth, setScrubberWidth] = useState(0);
-  const audioPathRef = useRef(entry.audioPath ?? "");
   const progressAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -108,10 +102,7 @@ function AudioPlaybackModal({
   async function loadAudio() {
     try {
       setLoading(true);
-      let uri = entry.audioPath ?? "";
-      if (!entry.isLocal && supabaseConfigured && uri) {
-        uri = await getSignedAudioUrl(uri);
-      }
+      const uri = entry.audioPath ?? "";
       const { sound: s } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false, volume: 1 });
       s.setOnPlaybackStatusUpdate((st: AVPlaybackStatus) => {
         if (!st.isLoaded) return;
@@ -126,9 +117,6 @@ function AudioPlaybackModal({
           setPositionMs(0);
           setIsPlaying(false);
         }
-        if ((st as any).error) {
-          refreshAudioUrl(s);
-        }
       });
       setSound(s);
     } catch (e) {
@@ -136,16 +124,6 @@ function AudioPlaybackModal({
     } finally {
       setLoading(false);
     }
-  }
-
-  async function refreshAudioUrl(s: Audio.Sound) {
-    try {
-      if (!entry.isLocal && supabaseConfigured && audioPathRef.current) {
-        const newUrl = await getSignedAudioUrl(audioPathRef.current);
-        await s.unloadAsync();
-        await s.loadAsync({ uri: newUrl }, { shouldPlay: true });
-      }
-    } catch {}
   }
 
   async function togglePlay() {
@@ -386,8 +364,6 @@ export default function JournalScreen() {
   const [playingEntry, setPlayingEntry] = useState<JournalEntry | null>(null);
   const [readingEntry, setReadingEntry] = useState<JournalEntry | null>(null);
 
-  const [userId, setUserId] = useState<string | null>(null);
-
   const recordingRef = useRef<Audio.Recording | null>(null);
   const meteringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -399,10 +375,6 @@ export default function JournalScreen() {
 
   const canSave = body.trim().length > 0;
   const topPad = Platform.OS === "web" ? 67 : insets.top;
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => setUserId(data.user?.id ?? null));
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -562,22 +534,9 @@ export default function JournalScreen() {
     const durSec = Math.floor(recordingDuration > 0 ? recordingDuration : previewDurationMs / 1000);
     try {
       const titleText = audioTitle.trim() || "Audio Journal";
-      if (supabaseConfigured && userId) {
-        try {
-          const filePath = await uploadAudioJournal(recordingUri, userId);
-          await saveAudioJournalEntry({ userId, filePath, durationSeconds: durSec, title: audioTitle.trim() || undefined });
-          addAudioJournalEntry({ title: titleText, audioPath: filePath, durationSeconds: durSec, isLocal: false });
-          setAudioMsg({ ok: true, text: "Audio journal saved and backed up." });
-        } catch {
-          const localPath = await copyAudioJournalLocally(recordingUri);
-          addAudioJournalEntry({ title: titleText, audioPath: localPath, durationSeconds: durSec, isLocal: true });
-          setAudioMsg({ ok: true, text: "Audio journal saved locally. Cloud backup was unavailable." });
-        }
-      } else {
-        const localPath = await copyAudioJournalLocally(recordingUri);
-        addAudioJournalEntry({ title: titleText, audioPath: localPath, durationSeconds: durSec, isLocal: true });
-        setAudioMsg({ ok: true, text: "Audio journal saved locally. Create an account to back up your journals and access them anywhere." });
-      }
+      const localPath = await copyAudioJournalLocally(recordingUri);
+      addAudioJournalEntry({ title: titleText, audioPath: localPath, durationSeconds: durSec, isLocal: true });
+      setAudioMsg({ ok: true, text: "Audio journal saved privately on this device." });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       previewSoundRef.current?.unloadAsync().catch(() => {});
       previewSoundRef.current = null;
@@ -597,9 +556,6 @@ export default function JournalScreen() {
     setTextSaving(true);
     setTextMsg(null);
     try {
-      if (supabaseConfigured && userId) {
-        await saveTextJournalEntry({ userId, content: body.trim(), title: title.trim() || undefined });
-      }
       addJournalEntry(title.trim() || "Untitled", body.trim());
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setTextMsg({ ok: true, text: "Journal entry saved." });

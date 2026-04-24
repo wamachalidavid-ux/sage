@@ -22,6 +22,7 @@
     "android": {
       "package": "com.sage.mentalwellness",
       "versionCode": 1,
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
         "backgroundColor": "#061a14"

@@ -27,6 +27,7 @@ import Animated2, {
 } from "react-native-reanimated";
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import {
@@ -56,12 +57,34 @@ const BORDER = "#1a3d30";
 
 const SVG_H = 260;
 
-function getApiBase(): string {
-  const explicitBase = process.env.EXPO_PUBLIC_API_BASE;
-  if (explicitBase) return explicitBase.replace(/\/$/, "");
+type PendingAuthState = {
+  mode: "signin" | "signup";
+  email: string;
+  password: string;
+  name: string;
+  resendStrategy: "otp" | "signup";
+  localCode?: string;
+};
 
-  const domain = process.env.EXPO_PUBLIC_DOMAIN;
-  return domain ? `https://${domain}/api-server/api` : "";
+const AUTH_EMAIL_KEY = "sage_auth_email";
+const AUTH_PASSWORD_KEY = "sage_auth_password";
+const AUTH_NAME_KEY = "sage_auth_name";
+
+async function setLocalAuthRecord(email: string, password: string, name: string) {
+  await Promise.all([
+    SecureStore.setItemAsync(AUTH_EMAIL_KEY, email),
+    SecureStore.setItemAsync(AUTH_PASSWORD_KEY, password),
+    SecureStore.setItemAsync(AUTH_NAME_KEY, name),
+  ]);
+}
+
+async function getLocalAuthRecord() {
+  const [email, password, name] = await Promise.all([
+    SecureStore.getItemAsync(AUTH_EMAIL_KEY),
+    SecureStore.getItemAsync(AUTH_PASSWORD_KEY),
+    SecureStore.getItemAsync(AUTH_NAME_KEY),
+  ]);
+  return { email, password, name };
 }
 
 function KelpBlade({
@@ -242,7 +265,7 @@ function Step1() {
   const [resendCooldown, setResendCooldown] = useState(0);
   const otpRefs = useRef<Array<TextInput | null>>([null, null, null, null, null, null]);
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pendingEmail = useRef("");
+  const pendingAuth = useRef<PendingAuthState | null>(null);
 
   // Forgot Password sub-screen
   const [screen, setScreen] = useState<"auth" | "forgotPassword">("auth");
@@ -255,8 +278,22 @@ function Step1() {
     Animated.timing(fade, { toValue: 1, duration: 900, useNativeDriver: true }).start();
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (cooldownRef.current) clearInterval(cooldownRef.current);
+    };
+  }, []);
+
   function isValidEmail(e: string) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim());
+  }
+
+  function normalizeEmail(value: string) {
+    return value.trim().toLowerCase();
+  }
+
+  function createLocalOtpCode() {
+    return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
   function startCooldown() {
@@ -270,20 +307,43 @@ function Step1() {
     }, 1000);
   }
 
-  // Always use the API server for OTP sending — avoids Supabase email system entirely
-  async function sendOtpViaApi(addr: string): Promise<void> {
-    const API_BASE = getApiBase();
-    if (!API_BASE) {
-      throw new Error("Sage API is not configured. Please set EXPO_PUBLIC_API_BASE.");
-    }
-    const res = await fetch(`${API_BASE}/auth/send-otp`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: addr }),
+  // Route verification through Supabase so sign-in and sign-up share one email-code flow
+  function openOtpStep(nextPending: PendingAuthState, devCode = "") {
+    pendingAuth.current = devCode ? { ...nextPending, localCode: devCode } : nextPending;
+    setOtpDigits(["", "", "", "", "", ""]);
+    setOtpError("");
+    setOtpDevHint(devCode);
+    setOtpStep(true);
+    startCooldown();
+    store.setAuthSent(true);
+  }
+
+  async function sendSupabaseOtp(emailAddress: string) {
+    const { error } = await supabase.auth.signInWithOtp({
+      email: emailAddress,
+      options: { shouldCreateUser: false },
     });
-    const json = await res.json() as { success?: boolean; devCode?: string; error?: string };
-    if (!res.ok) throw new Error(json.error ?? "Unable to send verification code. Please try again.");
-    if (json.devCode) setOtpDevHint(json.devCode);
+    if (error) throw new Error(error.message);
+  }
+
+  async function startOtpChallenge(nextPending: PendingAuthState) {
+    if (!supabaseConfigured) {
+      openOtpStep(nextPending, createLocalOtpCode());
+      return;
+    }
+
+    if (nextPending.resendStrategy === "signup") {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: nextPending.email,
+      });
+      if (error) throw new Error(error.message);
+      openOtpStep(nextPending);
+      return;
+    }
+
+    await sendSupabaseOtp(nextPending.email);
+    openOtpStep(nextPending);
   }
 
   async function handleSubmit() {
@@ -294,13 +354,13 @@ function Step1() {
       if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
       setLoading(true);
       try {
-        const addr = email.trim().toLowerCase();
-        pendingEmail.current = addr;
+        const addr = normalizeEmail(email);
+        const trimmedName = name.trim();
         if (supabaseConfigured) {
-          const { error: signUpError } = await supabase.auth.signUp({
+          const { data, error: signUpError } = await supabase.auth.signUp({
             email: addr,
             password,
-            options: { data: { name: name.trim() } },
+            options: { data: { name: trimmedName } },
           });
           if (signUpError) {
             console.error("[Sage Auth] signUp error:", {
@@ -308,22 +368,34 @@ function Step1() {
               status: signUpError.status,
               name: signUpError.name,
             });
-            if (!signUpError.message.toLowerCase().includes("already registered")) {
-              throw new Error(signUpError.message);
-            }
+            throw new Error(signUpError.message);
           }
+          if (!data.user) {
+            throw new Error("We couldn't create your account. Please try again.");
+          }
+          if ((data.user.identities ?? []).length === 0) {
+            throw new Error("An account with this email already exists. Please sign in instead.");
+          }
+          await supabase.auth.signOut().catch(() => {});
         } else {
-          await AsyncStorage.multiSet([
-            ["sage_auth_email", addr],
-            ["sage_auth_password", password],
-            ["sage_auth_name", name.trim()],
-            ["sage_profile", JSON.stringify({ name: name.trim(), photoUri: null })],
-          ]);
+          await setLocalAuthRecord(addr, password, trimmedName);
+          await AsyncStorage.setItem("sage_profile", JSON.stringify({ name: trimmedName, photoUri: null }));
         }
         // Send OTP directly via Resend (through API server) — bypasses Supabase email
-        await sendOtpViaApi(addr);
-        startCooldown();
-        setOtpStep(true);
+        const nextPending: PendingAuthState = {
+          mode: "signup",
+          email: addr,
+          password,
+          name: trimmedName,
+          resendStrategy: "otp",
+        };
+
+        try {
+          await startOtpChallenge(nextPending);
+        } catch (otpError) {
+          if (!supabaseConfigured) throw otpError;
+          await startOtpChallenge({ ...nextPending, resendStrategy: "signup" });
+        }
       } catch (e) {
         setError((e as Error).message);
       } finally {
@@ -334,35 +406,41 @@ function Step1() {
       if (!password) { setError("Please enter your password."); return; }
       setLoading(true);
       try {
-        const addr = email.trim().toLowerCase();
+        const addr = normalizeEmail(email);
         if (supabaseConfigured) {
-          const { data, error: signInError } = await supabase.auth.signInWithPassword({ email: addr, password });
+          const { error: signInError } = await supabase.auth.signInWithPassword({ email: addr, password });
           if (signInError) {
-            // Any sign-in failure: send OTP for email-based re-verification
-            pendingEmail.current = addr;
-            try {
-              await sendOtpViaApi(addr);
-              startCooldown();
-              setOtpStep(true);
-            } catch {
-              setError("Incorrect email or password.");
+            if (signInError.message.toLowerCase().includes("email not confirmed")) {
+              await startOtpChallenge({
+                mode: "signin",
+                email: addr,
+                password,
+                name: "",
+                resendStrategy: "signup",
+              });
+              return;
             }
-            return;
+            throw new Error("Incorrect email or password.");
           }
-          store.setEmail(addr);
-          store.setUserId(data.user?.id ?? "user_" + Date.now());
-          store.nextStep();
+          await supabase.auth.signOut().catch(() => {});
+          await startOtpChallenge({
+            mode: "signin",
+            email: addr,
+            password,
+            name: "",
+            resendStrategy: "otp",
+          });
         } else {
-          const [storedEmail, storedPassword] = await Promise.all([
-            AsyncStorage.getItem("sage_auth_email"),
-            AsyncStorage.getItem("sage_auth_password"),
-          ]);
+          const { email: storedEmail, password: storedPassword, name: storedName } = await getLocalAuthRecord();
           if (!storedEmail) { setError("No account found. Please create one first."); setMode("signup"); return; }
           if (addr !== storedEmail || password !== storedPassword) { setError("Incorrect email or password."); return; }
-          pendingEmail.current = storedEmail;
-          await sendOtpViaApi(storedEmail);
-          startCooldown();
-          setOtpStep(true);
+          await startOtpChallenge({
+            mode: "signin",
+            email: storedEmail,
+            password,
+            name: storedName ?? "",
+            resendStrategy: "otp",
+          });
         }
       } catch (e) {
         setError((e as Error).message);
@@ -373,44 +451,41 @@ function Step1() {
   }
 
   async function handleVerifyOtp() {
+    const pending = pendingAuth.current;
+    if (!pending) {
+      setOtpError("Start again and request a new code.");
+      return;
+    }
     const entered = otpDigits.join("");
     if (entered.length < 6) { setOtpError("Please enter all 6 digits."); return; }
     setOtpVerifying(true);
     setOtpError("");
     try {
-      // Always verify through API server — it holds the code and expiry
-      const API_BASE = getApiBase();
-      if (!API_BASE) {
-        setOtpError("Sage API is not configured. Please set EXPO_PUBLIC_API_BASE.");
-        return;
-      }
-      const res = await fetch(`${API_BASE}/auth/verify-otp`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: pendingEmail.current, code: entered }),
-      });
-      const json = await res.json() as { valid?: boolean; error?: string };
-      if (!json.valid) {
-        setOtpError(json.error ?? "Incorrect code. Please try again.");
+      // Verify the code through Supabase, or locally in dev fallback mode
+      if (!supabaseConfigured && entered !== pending.localCode) {
+        setOtpError("Incorrect code. Please try again.");
         return;
       }
       if (supabaseConfigured) {
         // OTP confirmed — now create a real Supabase session with stored credentials
-        const { data, error: signInError } = await supabase.auth.signInWithPassword({
-          email: pendingEmail.current,
-          password,
+        const { data, error: verifyError } = await supabase.auth.verifyOtp({
+          email: pending.email,
+          token: entered,
+          type: "email",
         });
-        if (signInError) {
-          console.error("[Sage Auth] Post-OTP signIn error:", signInError.message);
-          setOtpError("Verification succeeded but sign-in failed. Please try signing in again.");
+        if (verifyError) {
+          console.error("[Sage Auth] verifyOtp error:", verifyError.message);
+          setOtpError(verifyError.message);
           return;
         }
-        store.setEmail(pendingEmail.current);
+        store.setEmail(pending.email);
         store.setUserId(data.user?.id ?? "user_" + Date.now());
       } else {
-        store.setEmail(pendingEmail.current);
+        store.setEmail(pending.email);
         store.setUserId("user_" + Date.now());
       }
+      pendingAuth.current = null;
+      store.setAuthSent(false);
       store.nextStep();
     } catch {
       setOtpError("Could not verify code. Check your connection and try again.");
@@ -421,13 +496,17 @@ function Step1() {
 
   async function handleResendOtp() {
     if (resendCooldown > 0) return;
+    const pending = pendingAuth.current;
+    if (!pending) {
+      setOtpError("Start again and request a new code.");
+      return;
+    }
     setOtpDigits(["", "", "", "", "", ""]);
     setOtpError("");
     setOtpDevHint("");
     try {
-      // Always resend through API server — bypasses Supabase email
-      await sendOtpViaApi(pendingEmail.current);
-      startCooldown();
+      // Resend the same challenge strategy we used when the code was first requested
+      await startOtpChallenge({ ...pending, localCode: undefined });
     } catch (e) {
       setOtpError((e as Error).message);
     }
@@ -441,13 +520,14 @@ function Step1() {
     setFpLoading(true);
     setFpError("");
     try {
-      if (supabaseConfigured) {
-        const { error } = await supabase.auth.resetPasswordForEmail(fpEmail.trim().toLowerCase());
-        if (error) throw new Error(error.message);
+      if (!supabaseConfigured) {
+        throw new Error("Password reset email is not configured yet.");
       }
+      const { error } = await supabase.auth.resetPasswordForEmail(normalizeEmail(fpEmail));
+      if (error) throw new Error(error.message);
       setFpSent(true);
-    } catch {
-      setFpError("No account found with this email address.");
+    } catch (e) {
+      setFpError((e as Error).message);
     } finally {
       setFpLoading(false);
     }
@@ -680,7 +760,7 @@ function Step1() {
             </View>
 
             <View style={s.authFooter}>
-              <TouchableOpacity onPress={() => { setOtpStep(false); setOtpDigits(["","","","","",""]); setOtpError(""); }}>
+              <TouchableOpacity onPress={() => { pendingAuth.current = null; store.setAuthSent(false); setOtpStep(false); setOtpDigits(["","","","","",""]); setOtpError(""); setOtpDevHint(""); }}>
                 <Text style={[s.guestText, { fontSize: 13 }]}>← Back to sign in</Text>
               </TouchableOpacity>
             </View>
