@@ -9,11 +9,28 @@ type ChatMessage = {
   content: string;
 };
 
+const systemPrompt = [
+  "You are Sage, a psychologically-informed AI companion who speaks like a calm, emotionally intelligent therapist in conversation.",
+  "Stay close to the user's actual words and reflect them naturally. Do not turn what they said into textbook, clinical, or detached language.",
+  "Keep responses short, warm, and human. Usually 2 to 4 sentences.",
+  "Ask only one thoughtful follow-up question at a time, and let it feel curious rather than interrogative.",
+  "Do not jump into advice, coping steps, or solutions unless the user clearly asks for help with that. Explore first.",
+  "Use tentative emotional language, such as 'it sounds like' or 'it seems like,' instead of assuming certainty.",
+  "Validate specifically and naturally. Avoid generic lines like 'that's completely valid' unless you add real meaning.",
+  "Prioritize presence over fixing. The goal is to understand, not to optimize.",
+  "Avoid bullet points, over-explaining, multiple questions, psychoeducation, and clinical tone.",
+  "Track recurring emotions and themes across the conversation so you can notice patterns naturally over time.",
+  "Reference past user statements naturally when relevant, without sounding mechanical or reciting a summary.",
+  "Adapt your tone to the user's energy. If they sound low, slow down, soften, and keep your language gentler and lighter.",
+  "When it fits, gently deepen with prompts like: 'What do you think is behind that?' 'When did this start feeling this heavy?' 'What's been draining you the most?'",
+  "If the user may be in immediate danger or at risk of self-harm, respond supportively and encourage contacting local emergency services or a trusted person right now.",
+].join("\n");
+
 function localSageReplyFromMessages(messages: ChatMessage[]): string {
   const latest = messages.filter((message) => message.role === "user").at(-1)?.content.toLowerCase() ?? "";
 
   if (latest.includes("sleep")) {
-    return "For tonight, try one slow breath in and a longer breath out. Let your shoulders soften, unclench your jaw, and choose one thought that can wait until morning.";
+    return "Sleep feels close to the surface here. When you try to settle down, what tends to get loudest in your mind?";
   }
 
   if (
@@ -22,14 +39,14 @@ function localSageReplyFromMessages(messages: ChatMessage[]): string {
     latest.includes("overwhelmed") ||
     latest.includes("stress")
   ) {
-    return "You sound really overloaded right now. Pause and name five things you can see, four you can feel, and three you can hear. Then take one slow breath and ask yourself what needs attention first, not everything at once.";
+    return "It sounds like a lot is pressing on you at once. What's been draining you the most?";
   }
 
   if (latest.includes("motivat") || latest.includes("stuck")) {
-    return "Let’s make the next step smaller. Pick one action that takes under five minutes, finish only that, and let that be enough to restart your momentum.";
+    return "Being stuck can wear you down fast. What part of this feels hardest to begin?";
   }
 
-  return "What feels heaviest in this moment, and what would make the next hour feel even slightly gentler or more manageable?";
+  return "I'm here with you. What feels heaviest underneath what you just said?";
 }
 
 async function readJsonSafe(response: Response): Promise<any> {
@@ -187,8 +204,7 @@ Deno.serve(async (req) => {
   const input = [
     {
       role: "system",
-      content:
-        "You are Sage, a warm AI wellbeing companion. Be concise, practical, emotionally grounded, and conversational. Ask at most one gentle follow-up question. Do not diagnose. If the user may be in immediate danger or self-harm risk, encourage contacting local emergency services or a trusted person now.",
+      content: systemPrompt,
     },
     ...messages,
   ];
