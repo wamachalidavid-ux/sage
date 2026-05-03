@@ -1,6 +1,6 @@
 # Sage AI and Wellness Disclaimer
 
-Last updated: April 24, 2026
+Last updated: May 3, 2026
 
 ## Important Notice
 

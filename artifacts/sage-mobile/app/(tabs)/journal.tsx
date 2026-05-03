@@ -33,26 +33,121 @@ type FormMode = "text" | "audio";
 type AudioState = "idle" | "recording" | "preview";
 
 const BAR_COUNT = 20;
+const LIVE_BAR_COUNT = 28;
 const MAX_RECORD_SECONDS = 600;
 
-function Waveform({ bars, color }: { bars: number[]; color: string }) {
+type WaveConfig = {
+  centerBias: number;
+  slowSpeed: number;
+  fastSpeed: number;
+  rippleSpeed: number;
+  microSpeed: number;
+  phase: number;
+  offset: number;
+  skew: number;
+  pulseWeight: number;
+};
+
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function createIdleBars() {
+  return Array.from({ length: BAR_COUNT }, (_, index) => {
+    const centerDistance = Math.abs(index - (BAR_COUNT - 1) / 2) / ((BAR_COUNT - 1) / 2);
+    const centerBias = 1 - centerDistance ** 1.35;
+    return 0.12 + centerBias * 0.22 + ((index % 3) - 1) * 0.015;
+  });
+}
+
+function createWaveConfigs(count: number): WaveConfig[] {
+  return Array.from({ length: count }, (_, index) => {
+    const centerDistance = Math.abs(index - (count - 1) / 2) / ((count - 1) / 2);
+    const centerBias = 1 - centerDistance ** 1.45;
+    return {
+      centerBias,
+      slowSpeed: 0.7 + Math.random() * 1.1,
+      fastSpeed: 2 + Math.random() * 3.8,
+      rippleSpeed: 1.2 + Math.random() * 1.9,
+      microSpeed: 0.8 + Math.random() * 1.4,
+      phase: Math.random() * Math.PI * 2,
+      offset: Math.random() * Math.PI * 2,
+      skew: (Math.random() * 2 - 1) * (0.3 + centerBias * 0.7),
+      pulseWeight: 0.65 + Math.random() * 0.5,
+    };
+  });
+}
+
+function Waveform({ bars, color, animated = false }: { bars: number[]; color: string; animated?: boolean }) {
   return (
-    <View style={waveStyles.container}>
+    <View style={[waveStyles.container, animated && waveStyles.liveContainer]}>
       {bars.map((v, i) => (
         <View
           key={i}
           style={[
             waveStyles.bar,
-            { height: Math.max(4, Math.min(60, v * 60)), backgroundColor: color, opacity: v < 0.05 ? 0.2 : 1 },
+            animated && waveStyles.liveBar,
+            { height: Math.max(4, Math.min(animated ? 72 : 60, v * (animated ? 72 : 60))), backgroundColor: color, opacity: v < 0.05 ? 0.2 : 1 },
           ]}
         />
       ))}
     </View>
   );
 }
+
+function LiveRecordingWaveform({ color, intensity = 0.35 }: { color: string; intensity?: number }) {
+  const configsRef = useRef<WaveConfig[]>(createWaveConfigs(LIVE_BAR_COUNT));
+  const energyRef = useRef(clamp(intensity, 0, 1));
+  const driftRef = useRef(Math.random() * Math.PI * 2);
+  const [bars, setBars] = useState<number[]>(() =>
+    configsRef.current.map((config) => 0.14 + config.centerBias * 0.22)
+  );
+
+  useEffect(() => {
+    energyRef.current = clamp(intensity, 0, 1);
+  }, [intensity]);
+
+  useEffect(() => {
+    const frame = setInterval(() => {
+      const t = Date.now() / 1000;
+      driftRef.current += 0.05;
+      const drift = driftRef.current;
+      const energy = 0.3 + energyRef.current * 0.7;
+      const envelope =
+        0.7 +
+        0.18 * Math.sin(t * 0.8 + drift * 0.7) +
+        0.12 * Math.sin(t * 1.35 + 1.2);
+
+      setBars(
+        configsRef.current.map((config, index) => {
+          const centerShape = 0.14 + config.centerBias * 0.42;
+          const slowPulse = 0.5 + 0.5 * Math.sin(t * config.slowSpeed + config.phase);
+          const quickPulse = 0.5 + 0.5 * Math.sin(t * config.fastSpeed + config.offset);
+          const ripple = 0.5 + 0.5 * Math.sin(t * config.rippleSpeed + index * 0.46 + drift);
+          const shimmer = 0.5 + 0.5 * Math.sin(t * (6.5 + config.microSpeed) + config.phase * 0.7);
+          const organicLift =
+            centerShape * envelope * (0.55 + slowPulse * 0.4) +
+            quickPulse * 0.18 * config.pulseWeight +
+            ripple * 0.14 +
+            shimmer * 0.06 +
+            config.skew * 0.04 * (0.5 + 0.5 * Math.sin(t * 0.9 + config.offset));
+
+          return clamp(organicLift * (0.62 + energy * 0.58), 0.08, 1);
+        })
+      );
+    }, 33);
+
+    return () => clearInterval(frame);
+  }, []);
+
+  return <Waveform bars={bars} color={color} animated />;
+}
+
 const waveStyles = StyleSheet.create({
   container: { flexDirection: "row", alignItems: "center", gap: 3, height: 64 },
+  liveContainer: { height: 78, gap: 2.5 },
   bar: { width: 4, borderRadius: 2 },
+  liveBar: { width: 5, borderRadius: 3 },
 });
 
 function AudioPlaybackModal({
@@ -350,7 +445,8 @@ export default function JournalScreen() {
   const [audioState, setAudioState] = useState<AudioState>("idle");
   const [recordingUri, setRecordingUri] = useState<string | null>(null);
   const [recordingDuration, setRecordingDuration] = useState(0);
-  const [bars, setBars] = useState<number[]>(new Array(BAR_COUNT).fill(0.05));
+  const [bars, setBars] = useState<number[]>(() => createIdleBars());
+  const [recordingLevel, setRecordingLevel] = useState(0.28);
   const [audioTitle, setAudioTitle] = useState("");
   const [audioSaving, setAudioSaving] = useState(false);
   const [audioMsg, setAudioMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -422,7 +518,8 @@ export default function JournalScreen() {
     setAudioState("idle");
     setRecordingUri(null);
     setRecordingDuration(0);
-    setBars(new Array(BAR_COUNT).fill(0.05));
+    setBars(createIdleBars());
+    setRecordingLevel(0.28);
     setAudioTitle("");
     setAudioMsg(null);
     setPermissionDenied(false);
@@ -439,7 +536,7 @@ export default function JournalScreen() {
       recordingRef.current = rec;
       setAudioState("recording");
       setRecordingDuration(0);
-      setBars(new Array(BAR_COUNT).fill(0.05));
+      setRecordingLevel(0.32);
 
       timerRef.current = setInterval(() => {
         setRecordingDuration((prev) => {
@@ -455,7 +552,7 @@ export default function JournalScreen() {
           if (!st.isRecording) return;
           const metering = (st as any).metering ?? -60;
           const normalized = Math.max(0, Math.min(1, (metering + 60) / 60));
-          setBars((prev) => [...prev.slice(1), normalized]);
+          setRecordingLevel((prev) => prev * 0.62 + normalized * 0.38);
         } catch {}
       }, 150);
     } catch (e: any) {
@@ -769,7 +866,7 @@ export default function JournalScreen() {
                             <Text style={[styles.timer, { color: colors.primary, fontFamily: "Inter_700Bold" }]}>
                               {formatDuration(recordingDuration)}
                             </Text>
-                            <Waveform bars={bars} color={colors.primary} />
+                            <LiveRecordingWaveform color={colors.primary} intensity={recordingLevel} />
                             <Pressable
                               onPress={handleStopRecording}
                               style={({ pressed }) => [styles.recordBtn, styles.recordingBtn, { backgroundColor: colors.destructive, opacity: pressed ? 0.85 : 1 }]}

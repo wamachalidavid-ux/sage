@@ -63,6 +63,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const [lockEnabled, setLockEnabled] = useState(false);
   const [lockType, setLockType] = useState<LockType>(null);
   const [isUnlocked, setIsUnlocked] = useState(true);
+  const [pinLength, setPinLength] = useState(4);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -73,6 +74,10 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         if (enabled === "true" && type) {
           setLockEnabled(true);
           setLockType(type);
+          if (type === "pin") {
+            const storedPin = await secureGet(PIN_KEY);
+            setPinLength(storedPin?.length === 6 ? 6 : 4);
+          }
           setIsUnlocked(false);
         }
       } catch {}
@@ -87,6 +92,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     await AsyncStorage.setItem(LOCK_TYPE_KEY, "pin");
     setLockEnabled(true);
     setLockType("pin");
+    setPinLength(pin.length === 6 ? 6 : 4);
   }, []);
 
   const enableBiometricLock = useCallback(async () => {
@@ -102,6 +108,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     await secureDelete(PIN_KEY);
     setLockEnabled(false);
     setLockType(null);
+    setPinLength(4);
     setIsUnlocked(true);
   }, []);
 
@@ -158,7 +165,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         lockEnabled,
         lockType,
         isUnlocked,
-        pinLength: 6,
+        pinLength,
         enablePinLock,
         enableBiometricLock,
         disableLock,

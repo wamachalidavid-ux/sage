@@ -1,17 +1,12 @@
 # Sage Terms and Conditions
 
-Last updated: April 24, 2026
+Last updated: May 3, 2026
 
 These Terms and Conditions govern access to and use of the Sage mobile application, related content, and optional AI companion features (collectively, the "Service"). By creating an account, signing in, or using the Service, you agree to these Terms.
 
-Replace the bracketed placeholders before public release:
-- Legal entity: `[Insert legal entity name]`
-- Support email: `[Insert support email]`
-- Postal address: `[Insert postal address]`
-
 ## 1. Who We Are
 
-Sage is provided by `[Insert legal entity name]`, referred to in these Terms as "Sage", "we", "our", or "us".
+Sage is provided by Wamachali Production, referred to in these Terms as "Sage", "we", "our", or "us".
 
 ## 2. Eligibility
 
@@ -36,15 +31,16 @@ You may be required to verify your email address before you can continue in the 
 
 You are responsible for all activity that takes place through your account unless prohibited by applicable law.
 
-## 5. Local Storage and Privacy Expectations
+## 5. Local Storage and Network Features
 
 Sage is designed so that journals, check-ins, sleep entries, profile media, and other stored user content remain in private app storage on the device rather than being automatically uploaded for cloud backup.
 
 However, you understand and agree that:
 - the privacy of data on a device also depends on the device's own security;
 - rooted, jailbroken, shared, or compromised devices may weaken privacy protections;
-- a user may still choose to disclose content voluntarily outside the app; and
-- optional AI companion use may require transmission of the prompt and recent conversation context to our server-side AI pipeline in order to generate a reply.
+- a user may still choose to disclose content voluntarily outside the app;
+- optional AI companion use may require transmission of the prompt and recent conversation context to our server-side AI pipeline in order to generate a reply; and
+- optional support feedback may require transmission of the message and limited account details needed to deliver and review that request.
 
 More detail is provided in the Privacy Policy.
 
@@ -87,19 +83,25 @@ If you express risk of self-harm, harm to others, abuse, or an emergency, you sh
 
 Sage is not monitored for emergencies. Do not use it to seek urgent intervention, crisis response, or time-sensitive medical help.
 
-## 10. Fees and Future Paid Features
+## 10. Account Deletion
+
+You may request permanent account deletion from within the app settings when signed in.
+
+Deleting your account is intended to remove the account itself and clear local Sage data stored on the device, subject to limited retention that may be required for security, fraud prevention, dispute handling, or legal compliance.
+
+## 11. Fees and Future Paid Features
 
 If Sage later introduces paid plans, subscriptions, or in-app purchases, the applicable pricing, billing terms, renewal terms, and cancellation rights will be presented to you before purchase and will form part of these Terms.
 
 Nothing in these Terms limits any mandatory consumer rights that apply to you under law, including rights that cannot lawfully be waived.
 
-## 11. Intellectual Property
+## 12. Intellectual Property
 
 The Service, excluding user content, includes software, branding, interface design, text, graphics, and other materials owned by or licensed to Sage and protected by intellectual property laws.
 
 Except where permitted by law, you may not copy, modify, distribute, sell, sublicense, or create derivative works from the Service without prior written permission.
 
-## 12. Suspension and Termination
+## 13. Suspension and Termination
 
 You may stop using Sage at any time.
 
@@ -111,13 +113,13 @@ We may suspend or terminate access where reasonably necessary if:
 
 Where appropriate, we may provide notice first.
 
-## 13. Disclaimers
+## 14. Disclaimers
 
 To the maximum extent permitted by law, the Service is provided on an "as is" and "as available" basis. We do not guarantee uninterrupted availability, error-free operation, or that every response or output will be accurate, therapeutic, complete, or fit for a particular purpose.
 
 Nothing in these Terms excludes liability that cannot lawfully be excluded.
 
-## 14. Limitation of Liability
+## 15. Limitation of Liability
 
 To the maximum extent permitted by applicable law, Sage and its officers, employees, contractors, and licensors will not be liable for indirect, incidental, special, consequential, exemplary, or punitive damages, or for loss of profits, goodwill, data, opportunity, or reputation arising from or related to your use of the Service.
 
@@ -127,35 +129,19 @@ Where liability cannot be excluded but may be limited, our aggregate liability w
 
 This section applies only to the extent permitted by law.
 
-## 15. Indemnity
+## 16. Governing Law and International Use
 
-To the extent permitted by law, you agree to indemnify and hold harmless Sage from third-party claims arising from:
-- your misuse of the Service;
-- your breach of these Terms; or
-- your violation of another person's rights.
+Unless mandatory local consumer law requires otherwise, these Terms are interpreted under the applicable laws and consumer protections that govern your use of the Service.
 
-This clause will be interpreted narrowly where local law restricts indemnity obligations.
+If you use the Service from another country, you are responsible for complying with local laws applicable to your use. Where mandatory law in your jurisdiction grants you additional rights, those rights continue to apply.
 
-## 16. Governing Law and Dispute Resolution
-
-Unless mandatory local consumer law requires otherwise, these Terms are governed by the laws of Kenya.
-
-Any dispute arising from or connected with these Terms will be submitted to the courts of competent jurisdiction in Kenya, unless applicable consumer protection law in your home country gives you a non-waivable right to bring claims elsewhere.
-
-If you are a consumer, nothing in this section removes any mandatory protections available to you under applicable consumer law.
-
-## 17. International Use
-
-Sage may be used outside Kenya. If you use the Service from another country, you are responsible for complying with local laws applicable to your use. Where mandatory law in your jurisdiction grants you additional rights, those rights continue to apply.
-
-## 18. Changes to These Terms
+## 17. Changes to These Terms
 
 We may update these Terms from time to time. If we make material changes, we will provide notice through the app, by email, or by another reasonable method. Continued use after the effective date of updated Terms means you accept the revised Terms, unless applicable law requires a different form of consent.
 
-## 19. Contact
+## 18. Contact
 
 For questions about these Terms, contact:
 
-`[Insert legal entity name]`  
-`[Insert support email]`  
-`[Insert postal address]`
+`Wamachali Production`  
+`wamachaliproduction@gmail.com`

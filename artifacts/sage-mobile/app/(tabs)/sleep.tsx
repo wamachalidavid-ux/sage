@@ -607,28 +607,20 @@ export default function SleepScreen() {
 
   // ── GlowOrb position tracking ─────────────────────────────────────────────
   const natureSectionLayout = useRef<{ y: number; height: number } | null>(null);
-  const musicSectionLayout  = useRef<{ y: number; height: number } | null>(null);
+  const musicSectionLayout = useRef<{ y: number; height: number } | null>(null);
+  const soundSectionLayout = useRef<{ y: number; height: number } | null>(null);
   const scrollOffsetY = useRef(0);
   const scrollRef = useRef<ScrollView>(null);
   const activeSoundsRef = useRef<Set<SoundId>>(new Set());
   const [orbCenterY, setOrbCenterY] = useState(300);
 
-  function computeOrbY(sounds: Set<SoundId>) {
-    const hasNature = [...sounds].some((id) => NATURE_IDS.has(id));
-    const hasMusic  = [...sounds].some((id) => !NATURE_IDS.has(id));
+  function computeOrbY(_sounds: Set<SoundId>) {
     const pad = topPad + 16;
-    const natureCenter = natureSectionLayout.current
-      ? pad + natureSectionLayout.current.y + natureSectionLayout.current.height / 2 - scrollOffsetY.current
+    const soundCenter = soundSectionLayout.current
+      ? pad + soundSectionLayout.current.y + soundSectionLayout.current.height / 2 - scrollOffsetY.current
       : null;
-    const musicCenter = musicSectionLayout.current
-      ? pad + musicSectionLayout.current.y + musicSectionLayout.current.height / 2 - scrollOffsetY.current
-      : null;
-    if (hasNature && hasMusic && natureCenter !== null && musicCenter !== null) {
-      setOrbCenterY((natureCenter + musicCenter) / 2);
-    } else if (hasNature && natureCenter !== null) {
-      setOrbCenterY(natureCenter);
-    } else if (hasMusic && musicCenter !== null) {
-      setOrbCenterY(musicCenter);
+    if (soundCenter !== null) {
+      setOrbCenterY(soundCenter);
     }
   }
 
@@ -641,7 +633,9 @@ export default function SleepScreen() {
   const [sleepTimerMins,  setSleepTimerMins]  = useState<number | null>(null);
   const [timerSecsLeft,   setTimerSecsLeft]   = useState<number | null>(null);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [soundTab, setSoundTab] = useState<"nature" | "music">("nature");
   const [reflectionTab, setReflectionTab] = useState<"pre" | "after">("pre");
+  const [reflectionExpanded, setReflectionExpanded] = useState(false);
   const [preSleepForm, setPreSleepForm] = useState({
     mindState: "", gratitude: "", release: "", bodyCheck: "", intention: "",
   });
@@ -879,6 +873,7 @@ export default function SleepScreen() {
     addJournalEntry(`Pre-sleep reflection · ${dateStr}`, parts.join("\n\n"));
     setPreSleepForm({ mindState: "", gratitude: "", release: "", bodyCheck: "", intention: "" });
     setPreSleepSaved(true);
+    setReflectionExpanded(false);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setTimeout(() => setPreSleepSaved(false), 3200);
   }
@@ -896,12 +891,27 @@ export default function SleepScreen() {
     addJournalEntry(`After-sleep reflection · ${dateStr}`, parts.join("\n\n"));
     setAfterSleepForm({ sleepQuality: "", dreams: "", morningBody: "", morningMood: "", todayFocus: "" });
     setAfterSleepSaved(true);
+    setReflectionExpanded(false);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setTimeout(() => setAfterSleepSaved(false), 3200);
   }
 
   const hasNatureActive = [...activeSounds].some((id) => NATURE_IDS.has(id));
   const hasMusicActive  = [...activeSounds].some((id) => !NATURE_IDS.has(id));
+  const visibleSounds = soundTab === "nature" ? NATURE : MUSIC;
+  const activeSoundCount = activeSounds.size;
+  const activeSoundEntries = [...activeSounds]
+    .map((id) => [...NATURE, ...MUSIC].find((sound) => sound.id === id))
+    .filter((sound): sound is { id: SoundId; label: string; emoji: string } => Boolean(sound));
+  const activeSoundLabel = activeSoundCount === 0
+    ? "Nothing playing"
+    : activeSoundCount === 1
+      ? `${activeSoundEntries[0]?.emoji ?? ""} ${activeSoundEntries[0]?.label ?? "1 sound playing"}`.trim()
+      : activeSoundCount === 2
+        ? `${activeSoundEntries.map((sound) => `${sound.emoji} ${sound.label}`).join(" + ")}`
+        : `${activeSoundCount} sounds playing`;
+  const reflectionPrompts = reflectionTab === "pre" ? SLEEP_PROMPTS : AFTER_SLEEP_PROMPTS;
+  const reflectionSaved = reflectionTab === "pre" ? preSleepSaved : afterSleepSaved;
 
   function stopAll() {
     if (isWeb) {
@@ -1046,7 +1056,154 @@ export default function SleepScreen() {
         </Pressable>
       </View>
 
+      <View style={[styles.section, styles.sleepOverviewSection, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={styles.heroRow}>
+          <View style={styles.heroTextBlock}>
+            <Text style={[styles.sectionLabel, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+              Sleep toolkit
+            </Text>
+            <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+              {activeSoundLabel}. Pick a sound, set a timer, or open a reflection.
+            </Text>
+          </View>
+          <View style={[styles.activeSummaryPill, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+            <Text style={[styles.activeSummaryValue, { color: colors.primary, fontFamily: "Inter_700Bold" }]}>
+              {activeSoundCount}
+            </Text>
+            <Text style={[styles.activeSummaryLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+              Active
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.timerRowCompact}>
+          {TIMER_OPTIONS.map((mins) => {
+            const active = sleepTimerMins === mins;
+            return (
+              <Pressable
+                key={mins ?? "off"}
+                onPress={() => selectTimer(mins)}
+                style={({ pressed }) => [
+                  styles.timerChipCompact,
+                  {
+                    backgroundColor: active ? colors.primary : colors.muted,
+                    borderColor: active ? colors.primary : colors.border,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.timerChipTextCompact,
+                    {
+                      color: active ? "#fff" : colors.mutedForeground,
+                      fontFamily: active ? "Inter_700Bold" : "Inter_500Medium",
+                    },
+                  ]}
+                >
+                  {mins === null ? "Off" : `${mins}m`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View
+          style={[styles.soundSectionCompact, { backgroundColor: colors.muted, borderColor: colors.border }]}
+          onLayout={(e) => {
+            soundSectionLayout.current = { y: e.nativeEvent.layout.y, height: e.nativeEvent.layout.height };
+          }}
+        >
+          <View style={[styles.reflTabBar, styles.soundTabBar, { backgroundColor: colors.background, borderColor: colors.border }]}>
+            <Pressable
+              onPress={() => setSoundTab("nature")}
+              style={[styles.reflTab, soundTab === "nature" && { backgroundColor: colors.card }]}
+            >
+              <Text style={styles.soundTabEmoji}>🌧</Text>
+              <Text style={[styles.reflTabText, { fontFamily: "Inter_600SemiBold", color: soundTab === "nature" ? colors.primary : colors.mutedForeground }]}>
+                Nature
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setSoundTab("music")}
+              style={[styles.reflTab, soundTab === "music" && { backgroundColor: colors.card }]}
+            >
+              <Text style={styles.soundTabEmoji}>🎹</Text>
+              <Text style={[styles.reflTabText, { fontFamily: "Inter_600SemiBold", color: soundTab === "music" ? colors.primary : colors.mutedForeground }]}>
+                Music
+              </Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.soundGridCompact}>
+            {visibleSounds.map((s) => {
+              const active = activeSounds.has(s.id);
+              return (
+                <Pressable
+                  key={s.id}
+                  onPress={() => toggleSound(s.id)}
+                  style={({ pressed }) => [
+                    styles.soundChipCompact,
+                    {
+                      backgroundColor: active ? colors.primary + "22" : colors.background,
+                      borderColor: active ? colors.primary : colors.border,
+                      opacity: pressed ? 0.76 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={styles.soundEmoji}>{s.emoji}</Text>
+                  <Text
+                    style={[
+                      styles.soundLabel,
+                      { color: active ? colors.primary : colors.mutedForeground, fontFamily: "Inter_500Medium" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {s.label}
+                  </Text>
+                  {active ? <View style={[styles.activeDot, { backgroundColor: colors.primary }]} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {soundTab === "nature" && hasNatureActive ? (
+            <View style={[styles.volumeSection, { borderTopColor: colors.border }]}>
+              <Text style={[styles.volumeLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+                Nature volume
+              </Text>
+              <VolumeSlider volume={natureVolume} onVolumeChange={setNatureVolume} />
+            </View>
+          ) : null}
+
+          {soundTab === "music" && hasMusicActive ? (
+            <View style={[styles.volumeSection, { borderTopColor: colors.border }]}>
+              <Text style={[styles.volumeLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+                Music volume
+              </Text>
+              <VolumeSlider volume={musicVolume} onVolumeChange={setMusicVolume} />
+            </View>
+          ) : null}
+
+          {activeSounds.size > 0 ? (
+            <Pressable
+              onPress={stopAll}
+              style={({ pressed }) => [
+                styles.stopAllCompact,
+                { borderColor: colors.border, opacity: pressed ? 0.72 : 1 },
+              ]}
+            >
+              <Text style={[styles.stopAllText, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
+                Stop all
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
       {/* ── Nature Soundscapes ──────────────────────────────── */}
+      {false && (
+      <>
       <View
         style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}
         onLayout={(e) => {
@@ -1164,7 +1321,7 @@ export default function SleepScreen() {
           {timerSecsLeft !== null && (
             <View style={[styles.timerBadge, { backgroundColor: colors.primary + "22" }]}>
               <Text style={[styles.timerBadgeText, { color: colors.primary, fontFamily: "Inter_600SemiBold" }]}>
-                {formatCountdown(timerSecsLeft)}
+                {formatCountdown(timerSecsLeft ?? 0)}
               </Text>
             </View>
           )}
@@ -1201,8 +1358,32 @@ export default function SleepScreen() {
         </View>
       </View>
 
+      </>
+      )}
       {/* ── Sleep Reflections ─────────────────────────────────── */}
-      <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={[styles.section, styles.reflectionSectionCompact, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={styles.reflectionHeader}>
+          <View>
+            <Text style={[styles.sectionLabel, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+              Reflections
+            </Text>
+            <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+              Save a quick pre-sleep or morning note when you want it.
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setReflectionExpanded((value) => !value)}
+            style={({ pressed }) => [
+              styles.expandReflectionBtn,
+              { backgroundColor: colors.muted, borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+            ]}
+          >
+            <Text style={[styles.expandReflectionText, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+              {reflectionExpanded ? "Hide" : "Open"}
+            </Text>
+          </Pressable>
+        </View>
+
         {/* Tab bar */}
         <View style={[styles.reflTabBar, { backgroundColor: colors.muted, borderColor: colors.border }]}>
           <Pressable
@@ -1247,8 +1428,21 @@ export default function SleepScreen() {
           </Pressable>
         </View>
 
+        {!reflectionExpanded ? (
+          <View style={[styles.reflectionPreview, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+            <Text style={[styles.promptLabel, { color: colors.foreground, fontFamily: "Inter_500Medium" }]}>
+              {reflectionPrompts[0]?.label}
+            </Text>
+            <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+              {reflectionTab === "pre"
+                ? "Open this to wind down and save a few thoughts before sleep."
+                : "Open this to capture your first morning reflections."}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Pre-sleep panel */}
-        {reflectionTab === "pre" && (
+        {reflectionExpanded && reflectionTab === "pre" && (
           <>
             <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
               Wind down your mind. Answers are saved to your journal.
@@ -1295,7 +1489,7 @@ export default function SleepScreen() {
         )}
 
         {/* After-sleep panel */}
-        {reflectionTab === "after" && (
+        {reflectionExpanded && reflectionTab === "after" && (
           <>
             <Text style={[styles.sectionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
               Greet your morning. Answers are saved to your journal.
@@ -1353,33 +1547,50 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "transparent" },
   content: { paddingHorizontal: 20, gap: 16 },
   title: { fontSize: 28 },
+  heroRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  heroTextBlock: { flex: 1, gap: 4 },
+  heroSub: { fontSize: 12, lineHeight: 18 },
+  activeSummaryPill: {
+    minWidth: 72,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  activeSummaryValue: { fontSize: 20 },
+  activeSummaryLabel: { fontSize: 11 },
 
   section: { borderRadius: 16, borderWidth: 1, padding: 18, gap: 12 },
+  sleepOverviewSection: { paddingTop: 14, paddingBottom: 14 },
   sectionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   sectionLabel: { fontSize: 15 },
   sectionSub: { fontSize: 12, lineHeight: 18 },
   nativeNote: { fontSize: 12, fontStyle: "italic" },
 
-  breathCenter: { alignItems: "center", justifyContent: "center", height: CIRCLE * 1.65 },
+  breathCenter: { alignItems: "center", justifyContent: "center", height: CIRCLE * 1.18 },
   breathRing: {
     position: "absolute",
-    width: CIRCLE * 1.5,
-    height: CIRCLE * 1.5,
-    borderRadius: (CIRCLE * 1.5) / 2,
+    width: CIRCLE * 1.18,
+    height: CIRCLE * 1.18,
+    borderRadius: (CIRCLE * 1.18) / 2,
     borderWidth: 1.5,
   },
   breathCircle: {
-    width: CIRCLE,
-    height: CIRCLE,
-    borderRadius: CIRCLE / 2,
+    width: CIRCLE * 0.82,
+    height: CIRCLE * 0.82,
+    borderRadius: (CIRCLE * 0.82) / 2,
     alignItems: "center",
     justifyContent: "center",
   },
   breathLabel: { fontSize: 13.5, textAlign: "center" },
-  breathBtn: { alignSelf: "center", paddingHorizontal: 40, paddingVertical: 12, borderRadius: 24 },
+  breathBtn: { alignSelf: "center", paddingHorizontal: 34, paddingVertical: 10, borderRadius: 24 },
   breathBtnText: { fontSize: 15 },
 
   soundGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  soundGridCompact: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   soundChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -1389,6 +1600,30 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
   },
+  soundChipCompact: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 18,
+    borderWidth: 1,
+    maxWidth: "48%",
+  },
+  soundSectionCompact: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    gap: 10,
+  },
+  soundHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  soundTabBar: { marginTop: 2 },
+  soundTabEmoji: { fontSize: 14 },
   soundEmoji: { fontSize: 16 },
   soundLabel: { fontSize: 13 },
   activeDot: { width: 6, height: 6, borderRadius: 3 },
@@ -1421,6 +1656,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   stopAllText: { fontSize: 12 },
+  stopAllCompact: {
+    alignSelf: "flex-start",
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
 
   timerHeader: {
     flexDirection: "row",
@@ -1448,6 +1690,15 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   timerChipText: { fontSize: 14 },
+  timerRowCompact: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  timerChipCompact: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1.2,
+  },
+  timerChipTextCompact: { fontSize: 12 },
+  miniMeta: { fontSize: 12 },
 
   promptRow: { gap: 6 },
   promptLabel: { fontSize: 13, lineHeight: 18 },
@@ -1470,6 +1721,27 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   journalSaveTxt: { fontSize: 15, color: "#fff" },
+  reflectionSectionCompact: { paddingTop: 14 },
+  reflectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  expandReflectionBtn: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  expandReflectionText: { fontSize: 12 },
+  reflectionPreview: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 6,
+  },
 
   reflTabBar: {
     flexDirection: "row",

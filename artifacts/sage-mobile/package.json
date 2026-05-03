@@ -7,7 +7,9 @@
     "dev": "node scripts/start-check.js && EXPO_TOKEN=$EXPO_TOKEN EXPO_PACKAGER_PROXY_URL=https://$REPLIT_EXPO_DEV_DOMAIN EXPO_PUBLIC_DOMAIN=$REPLIT_DEV_DOMAIN EXPO_PUBLIC_API_BASE=https://$REPLIT_DEV_DOMAIN:8080 EXPO_PUBLIC_REPL_ID=$REPL_ID EXPO_PUBLIC_SUPABASE_URL=$EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY=$EXPO_PUBLIC_SUPABASE_ANON_KEY REACT_NATIVE_PACKAGER_HOSTNAME=$REPLIT_DEV_DOMAIN CI=1 pnpm exec expo start $([ -n \"$EXPO_TOKEN\" ] && echo --tunnel || echo --localhost) --port $PORT",
     "build": "node scripts/build.js",
     "serve": "node server/serve.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -67,6 +69,9 @@
     "expo-local-authentication": "^17.0.8",
     "expo-notifications": "~0.32.16",
     "expo-secure-store": "^15.0.8",
-    "zustand": "^5.0.12"
+    "zustand": "^5.0.12",
+    "expo": "~54.0.33",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
   }
 }

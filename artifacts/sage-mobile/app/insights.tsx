@@ -69,6 +69,29 @@ export default function InsightsScreen() {
     const diff = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
     return diff <= 7;
   });
+  const weekJournalEntries = journalEntries.filter((entry) => {
+    const diff = (Date.now() - new Date(entry.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+    return diff <= 7;
+  });
+  const weekSleepEntries = sleepEntries.filter((entry) => {
+    const diff = (Date.now() - new Date(entry.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+    return diff <= 7;
+  });
+  const weekChatThreads = chatConversations.filter((conversation) =>
+    conversation.messages.some((message) => {
+      const diff = (Date.now() - new Date(message.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+      return diff <= 7 && message.role === "user";
+    })
+  );
+  const weekChatUserMessages = weekChatThreads.reduce(
+    (sum, conversation) =>
+      sum +
+      conversation.messages.filter((message) => {
+        const diff = (Date.now() - new Date(message.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+        return diff <= 7 && message.role === "user";
+      }).length,
+    0
+  );
   const weekAvg = thisWeek.length
     ? Math.round((thisWeek.reduce((s, e) => s + e.mood, 0) / thisWeek.length) * 10) / 10
     : null;
@@ -113,7 +136,7 @@ export default function InsightsScreen() {
       parts.push(`Your ${journalEntries.length} journal entr${journalEntries.length > 1 ? "ies" : "y"} (${journalWords} words total) show a commitment to self-reflection.`);
     }
     if (challengeEntries.length > 0) {
-      parts.push(`You've reframed ${challengeEntries.length} challenging thought${challengeEntries.length > 1 ? "s" : ""} — this cognitive work builds emotional resilience over time.`);
+      parts.push(`You've completed ${challengeEntries.length} reframe${challengeEntries.length > 1 ? "s" : ""} — this kind of reflection builds emotional resilience over time.`);
     }
     if (totalChatThreads > 0) {
       parts.push(`You've opened ${totalChatThreads} chat thread${totalChatThreads > 1 ? "s" : ""} with Sage and sent ${totalChatUserMessages} message${totalChatUserMessages > 1 ? "s" : ""}, suggesting you're actively engaging with your inner world.`);
@@ -122,6 +145,33 @@ export default function InsightsScreen() {
       parts.push(`Over ${highPct}% of your moods have been in the 'great' range — that's something to acknowledge and build on.`);
     } else if (lowPct > 40) {
       parts.push(`A significant portion of your moods have been in the lower range. This is worth paying attention to — consider whether there are patterns (times, situations, people) that correlate.`);
+    }
+    return parts.join(" ");
+  }
+
+  function getWeeklyReflectionSummary(): string {
+    if (
+      thisWeek.length === 0 &&
+      weekJournalEntries.length === 0 &&
+      weekSleepEntries.length === 0 &&
+      weekChatUserMessages === 0
+    ) {
+      return "This week has been quiet in Sage so far. One quick check-in or journal entry would give next week's reflection something real to build from.";
+    }
+
+    const parts: string[] = [];
+    if (weekAvg !== null) {
+      const tone = weekAvg >= 7 ? "steadier and lighter" : weekAvg >= 5 ? "mixed" : "heavier than usual";
+      parts.push(`This week your mood pattern has felt ${tone}, averaging ${weekAvg}/10 across ${thisWeek.length} check-in${thisWeek.length === 1 ? "" : "s"}.`);
+    }
+    if (weekJournalEntries.length > 0) {
+      parts.push(`You gave yourself ${weekJournalEntries.length} journal reflection${weekJournalEntries.length === 1 ? "" : "s"} this week, which suggests you have been trying to stay in conversation with what is happening inside you.`);
+    }
+    if (weekSleepEntries.length > 0) {
+      parts.push(`Sleep reflections showed up ${weekSleepEntries.length} time${weekSleepEntries.length === 1 ? "" : "s"}, which can be a good clue for how much your nights are shaping your days.`);
+    }
+    if (weekChatUserMessages > 0) {
+      parts.push(`You reached out to Sage in ${weekChatThreads.length} conversation${weekChatThreads.length === 1 ? "" : "s"} and sent ${weekChatUserMessages} message${weekChatUserMessages === 1 ? "" : "s"}, so this week was not one you carried entirely in silence.`);
     }
     return parts.join(" ");
   }
@@ -174,6 +224,20 @@ export default function InsightsScreen() {
             </View>
 
             {/* ── Key numbers ──────────────────────────────── */}
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.cardHead}>
+                <View style={[styles.iconBadge, { backgroundColor: colors.primary + "18" }]}>
+                  <Feather name="calendar" size={16} color={colors.primary} />
+                </View>
+                <Text style={[styles.cardTitle, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
+                  Weekly Reflection
+                </Text>
+              </View>
+              <Text style={[styles.narrative, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+                {getWeeklyReflectionSummary()}
+              </Text>
+            </View>
+
             <Text style={[styles.groupTitle, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
               AT A GLANCE
             </Text>
@@ -184,7 +248,7 @@ export default function InsightsScreen() {
                 { label: "Total Entries", value: String(totalEntries), icon: "book-open" as const, color: "#a78bfa" },
                 { label: "This Week", value: weekAvg ? String(weekAvg) : "—", icon: "calendar" as const, color: "#60a5fa" },
                 { label: "Peak Mood", value: String(peakMood), icon: "trending-up" as const, color: colors.primary },
-                { label: "Challenges", value: String(challengeEntries.length), icon: "shield" as const, color: "#f472b6" },
+                { label: "Reframes", value: String(challengeEntries.length), icon: "shield" as const, color: colors.primary },
               ].map((s) => (
                 <View
                   key={s.label}
@@ -264,7 +328,7 @@ export default function InsightsScreen() {
               {[
                 { label: "Mood check-ins", count: moodEntries.length, icon: "heart" as const, last: lastCheckIn },
                 { label: "Journal entries", count: journalEntries.length, icon: "book-open" as const, last: lastJournal },
-                { label: "Thoughts reframed", count: challengeEntries.length, icon: "zap" as const, last: null },
+                { label: "Reframes completed", count: challengeEntries.length, icon: "zap" as const, last: null },
                 { label: "Words journalled", count: journalWords, icon: "edit-3" as const, last: null },
                 { label: "Sleep reflections", count: sleepEntries.length, icon: "moon" as const, last: lastSleep },
                 { label: "Sage conversations", count: totalChatThreads, icon: "message-circle" as const, last: null },

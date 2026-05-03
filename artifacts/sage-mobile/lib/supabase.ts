@@ -38,3 +38,22 @@ if (Platform.OS !== "web") {
     supabase.auth.stopAutoRefresh();
   });
 }
+
+export async function getAuthenticatedFunctionHeaders(contentType = true): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (contentType) headers["Content-Type"] = "application/json";
+  if (!supabaseConfigured) return headers;
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const accessToken = session?.access_token?.trim();
+  if (!accessToken) {
+    throw new Error("Please sign in again to continue.");
+  }
+
+  headers.apikey = supabaseKey;
+  headers.Authorization = `Bearer ${accessToken}`;
+  return headers;
+}

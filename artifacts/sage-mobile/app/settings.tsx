@@ -3,10 +3,11 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import { router } from "expo-router";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -31,12 +32,25 @@ import { useColors } from "@/hooks/useColors";
 import { THEMES } from "@/constants/themes";
 import { copyIntoPrivateMedia } from "@/utils/privateStorage";
 import { LEGAL_DOCUMENT_LIST, LegalDocumentSlug } from "@/constants/legalDocuments";
+import { OWNER_EMAIL, submitFeedbackToOwner } from "@/services/ownerIntake";
+import { deleteCurrentAccount } from "@/services/accountDeletion";
+import { setOnboardedStatus } from "@/utils/onboardingStatus";
+import { useOnboardingStore } from "@/store/useOnboardingStore";
+import { supabase } from "@/lib/supabase";
 
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { themeId, setThemeId } = useTheme();
-  const { userProfile, setUserName, setUserPhoto, clearAllLocalData, avgMood, dayStreak, totalEntries } = useSage();
+  const {
+    userProfile,
+    setUserName,
+    setUserPhoto,
+    clearAllLocalData,
+    avgMood,
+    dayStreak,
+    totalEntries,
+  } = useSage();
   const { lockEnabled, lockType, enablePinLock, enableBiometricLock, disableLock } = useAppLock();
 
   const topPad = Platform.OS === "web" ? 16 : insets.top + 16;
@@ -83,6 +97,10 @@ export default function SettingsScreen() {
   }
   const [feedback, setFeedback] = useState("");
   const [feedbackSent, setFeedbackSent] = useState(false);
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  const [feedbackFocused, setFeedbackFocused] = useState(false);
+  const [accountDeleting, setAccountDeleting] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
 
   // PIN setup state
   const [showPinSetup, setShowPinSetup] = useState(false);
@@ -120,12 +138,37 @@ export default function SettingsScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }
 
-  function submitFeedback() {
-    if (!feedback.trim()) return;
-    setFeedback("");
-    setFeedbackSent(true);
-    setTimeout(() => setFeedbackSent(false), 3000);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  async function submitFeedback() {
+    const message = feedback.trim();
+    if (!message || feedbackSending) return;
+
+    setFeedbackSending(true);
+    try {
+      const result = await submitFeedbackToOwner(message, {
+        source: "settings_feedback",
+        profileName: userProfile.name,
+        themeId,
+      });
+
+      setFeedback("");
+      setFeedbackSent(true);
+      setTimeout(() => setFeedbackSent(false), 3000);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+      if (result.delivery === "mail-client") {
+        Alert.alert(
+          "Email draft ready",
+          `We opened your email app with the feedback addressed to ${OWNER_EMAIL}. Send it there to finish delivery.`
+        );
+      }
+    } catch {
+      Alert.alert(
+        "Could not send feedback",
+        `We could not hand off your message right now. Please try again in a moment or email ${OWNER_EMAIL} directly.`
+      );
+    } finally {
+      setFeedbackSending(false);
+    }
   }
 
   function startPinSetup() {
@@ -138,10 +181,17 @@ export default function SettingsScreen() {
 
   async function handleSavePin() {
     if (pinStep === "enter") {
-      if (newPin.length < 4) { setPinError("PIN must be at least 4 digits."); return; }
+      if (newPin.length !== 4) {
+        setPinError("PIN must be exactly 4 digits.");
+        return;
+      }
       setPinStep("confirm");
       setPinError("");
     } else {
+      if (confirmPin.length !== 4) {
+        setPinError("Please enter the same 4-digit PIN again.");
+        return;
+      }
       if (confirmPin !== newPin) {
         setPinError("PINs don't match. Try again.");
         setConfirmPin("");
@@ -177,6 +227,13 @@ export default function SettingsScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }
 
+  function focusFeedbackField() {
+    setFeedbackFocused(true);
+    setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 140);
+  }
+
   function openLegalDoc(slug: LegalDocumentSlug) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push(`/legal/${slug}` as never);
@@ -194,6 +251,40 @@ export default function SettingsScreen() {
     setNameInput("");
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     Alert.alert("Local data deleted", "Your private journals, check-ins, sleep logs, chat history, and profile media were removed from this device.");
+  }
+
+  async function runDeleteAccount() {
+    setAccountDeleting(true);
+    try {
+      await deleteCurrentAccount();
+      await Promise.all([
+        supabase.auth.signOut().catch(() => {}),
+        cancelHourlyReminders().catch(() => {}),
+      ]);
+      await clearAllLocalData();
+      await Promise.all([
+        SecureStore.deleteItemAsync("sage_auth_email").catch(() => {}),
+        SecureStore.deleteItemAsync("sage_auth_password").catch(() => {}),
+        SecureStore.deleteItemAsync("sage_auth_name").catch(() => {}),
+        AsyncStorage.removeItem("sage_profile").catch(() => {}),
+        AsyncStorage.removeItem("sage_onboarding_prefs").catch(() => {}),
+        AsyncStorage.removeItem("sage_legal_consent").catch(() => {}),
+        AsyncStorage.removeItem("sage_auth_rate_limit").catch(() => {}),
+        AsyncStorage.removeItem(REMINDERS_KEY).catch(() => {}),
+      ]);
+      await disableLock().catch(() => {});
+      useOnboardingStore.getState().resetAll();
+      await setOnboardedStatus(false);
+      router.replace("/");
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "We could not delete your account right now. Please try again shortly.";
+      Alert.alert("Could not delete account", message);
+    } finally {
+      setAccountDeleting(false);
+    }
   }
 
   function handleDeleteLocalData() {
@@ -223,6 +314,29 @@ export default function SettingsScreen() {
     ]);
   }
 
+  function handleDeleteAccount() {
+    const message =
+      "This permanently deletes your Sage account and clears local journals, check-ins, chats, sleep logs, reminders, and private media from this device.";
+
+    if (Platform.OS === "web") {
+      if (window.confirm(message)) {
+        void runDeleteAccount();
+      }
+      return;
+    }
+
+    Alert.alert("Delete account", message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: accountDeleting ? "Deleting..." : "Delete account",
+        style: "destructive",
+        onPress: () => {
+          void runDeleteAccount();
+        },
+      },
+    ]);
+  }
+
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       {/* Header */}
@@ -240,10 +354,21 @@ export default function SettingsScreen() {
         <View style={{ width: 22 }} />
       </View>
 
-      <ScrollView
-        contentContainerStyle={[styles.scroll, { paddingBottom: bottomPad }]}
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={styles.contentWrap}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? topPad + 12 : 18}
       >
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={[
+            styles.scroll,
+            { paddingBottom: feedbackFocused ? bottomPad + 260 : bottomPad },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        >
 
         {/* ── Account ─────────────────────────────── */}
         <Text style={[styles.groupTitle, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
@@ -438,7 +563,7 @@ export default function SettingsScreen() {
                     Set a PIN
                   </Text>
                   <Text style={[styles.lockOptionSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-                    4–6 digit passcode
+                    4-digit passcode
                   </Text>
                 </View>
                 <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
@@ -474,22 +599,22 @@ export default function SettingsScreen() {
                 {pinStep === "enter" ? "Create a PIN" : "Confirm your PIN"}
               </Text>
               <Text style={[styles.pinSetupSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-                {pinStep === "enter" ? "Enter 4–6 digits" : "Enter the same PIN again"}
+                {pinStep === "enter" ? "Enter 4 digits" : "Enter the same 4 digits again"}
               </Text>
               <TextInput
                 style={[styles.pinInput, { backgroundColor: colors.card, borderColor: pinError ? colors.destructive : colors.border, color: colors.foreground, fontFamily: "Inter_500Medium" }]}
                 value={pinStep === "enter" ? newPin : confirmPin}
                 onChangeText={(v) => {
-                  const clean = v.replace(/[^0-9]/g, "").slice(0, 6);
+                  const clean = v.replace(/[^0-9]/g, "").slice(0, 4);
                   if (pinStep === "enter") setNewPin(clean);
                   else setConfirmPin(clean);
                   setPinError("");
                 }}
                 keyboardType="number-pad"
                 secureTextEntry
-                placeholder="••••••"
+                placeholder="••••"
                 placeholderTextColor={colors.mutedForeground}
-                maxLength={6}
+                maxLength={4}
                 autoFocus
               />
               {pinError ? (
@@ -511,7 +636,7 @@ export default function SettingsScreen() {
                   style={[styles.pinSaveBtn, { backgroundColor: colors.primary }]}
                 >
                   <Text style={[styles.pinSaveTxt, { fontFamily: "Inter_600SemiBold" }]}>
-                    {pinStep === "enter" ? "Next" : "Activate Lock"}
+                    {pinStep === "enter" ? "Next" : "Save PIN"}
                   </Text>
                 </Pressable>
               </View>
@@ -563,7 +688,7 @@ export default function SettingsScreen() {
         </Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.legalHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-            Review how Sage handles local storage, AI support, and account use.
+            Review how Sage handles private storage, limited AI processing, optional support sharing, and account use.
           </Text>
           {LEGAL_DOCUMENT_LIST.map((doc, index) => (
             <Pressable
@@ -582,9 +707,6 @@ export default function SettingsScreen() {
                 <Text style={[styles.legalTitle, { color: colors.foreground, fontFamily: "Inter_600SemiBold" }]}>
                   {doc.title}
                 </Text>
-                <Text style={[styles.legalSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-                  Updated {doc.updatedAt}
-                </Text>
               </View>
               <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
             </Pressable>
@@ -595,6 +717,33 @@ export default function SettingsScreen() {
           DATA CONTROL
         </Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <Text style={[styles.deleteHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+            Permanently remove your Sage account and clear app data when you no longer want to use the service.
+          </Text>
+          <Pressable
+            onPress={handleDeleteAccount}
+            style={({ pressed }) => [
+              styles.deleteRow,
+              {
+                backgroundColor: colors.destructive + "18",
+                borderColor: colors.destructive,
+                opacity: pressed || accountDeleting ? 0.8 : 1,
+              },
+            ]}
+            disabled={accountDeleting}
+          >
+            <View style={[styles.deleteIcon, { backgroundColor: colors.destructive + "24" }]}>
+              <Feather name="user-x" size={16} color={colors.destructive} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.deleteTitle, { color: colors.destructive, fontFamily: "Inter_600SemiBold" }]}>
+                {accountDeleting ? "Deleting account..." : "Delete Account"}
+              </Text>
+              <Text style={[styles.deleteSub, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
+                Remove your Sage account and related stored records
+              </Text>
+            </View>
+          </Pressable>
           <Text style={[styles.deleteHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
             Remove private records stored on this device without deleting your account.
           </Text>
@@ -624,7 +773,7 @@ export default function SettingsScreen() {
         </Text>
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.feedbackHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-            Share any thoughts, suggestions or issues. We read every message.
+            Share any thoughts, suggestions or issues. Your message, app version, and basic account details are sent to {OWNER_EMAIL}.
           </Text>
           <TextInput
             style={[styles.feedbackInput, { backgroundColor: colors.muted, borderColor: colors.border, color: colors.foreground, fontFamily: "Inter_400Regular" }]}
@@ -632,19 +781,39 @@ export default function SettingsScreen() {
             placeholderTextColor={colors.mutedForeground}
             value={feedback}
             onChangeText={setFeedback}
+            onFocus={focusFeedbackField}
+            onBlur={() => setFeedbackFocused(false)}
             multiline
             textAlignVertical="top"
+            returnKeyType="default"
+            blurOnSubmit={false}
           />
           <Pressable
             onPress={submitFeedback}
             style={({ pressed }) => [
               styles.feedbackBtn,
-              { backgroundColor: feedback.trim() ? colors.primary : colors.muted, opacity: pressed ? 0.8 : 1 },
+              {
+                backgroundColor: feedback.trim() && !feedbackSending ? colors.primary : colors.muted,
+                opacity: pressed ? 0.8 : 1,
+              },
             ]}
+            disabled={!feedback.trim() || feedbackSending}
           >
-            <Feather name={feedbackSent ? "check" : "send"} size={15} color={feedback.trim() ? "#fff" : colors.mutedForeground} />
-            <Text style={[styles.feedbackBtnTxt, { color: feedback.trim() ? "#fff" : colors.mutedForeground, fontFamily: "Inter_600SemiBold" }]}>
-              {feedbackSent ? "Thank you!" : "Send Feedback"}
+            <Feather
+              name={feedbackSent ? "check" : feedbackSending ? "clock" : "send"}
+              size={15}
+              color={feedback.trim() && !feedbackSending ? "#fff" : colors.mutedForeground}
+            />
+            <Text
+              style={[
+                styles.feedbackBtnTxt,
+                {
+                  color: feedback.trim() && !feedbackSending ? "#fff" : colors.mutedForeground,
+                  fontFamily: "Inter_600SemiBold",
+                },
+              ]}
+            >
+              {feedbackSent ? "Thank you!" : feedbackSending ? "Sending..." : "Send Feedback"}
             </Text>
           </Pressable>
         </View>
@@ -652,13 +821,15 @@ export default function SettingsScreen() {
         <Text style={[styles.versionTxt, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
           Sage · v1.0.0
         </Text>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  contentWrap: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",

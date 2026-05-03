@@ -10,6 +10,70 @@ type ChatMessage = {
 };
 
 type ConversationMode = "checkin" | "support" | "reflect" | "guide";
+type AuthenticatedUser = {
+  id: string;
+  email?: string;
+  is_anonymous?: boolean;
+};
+
+const EDGE_RATE_LIMIT_WINDOW_MS = 60_000;
+const EDGE_RATE_LIMIT_MAX = 12;
+const burstBuckets = new Map<string, number[]>();
+
+function consumeBurstLimit(key: string) {
+  const now = Date.now();
+  const recent = (burstBuckets.get(key) ?? []).filter((timestamp) => now - timestamp < EDGE_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= EDGE_RATE_LIMIT_MAX) {
+    burstBuckets.set(key, recent);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((EDGE_RATE_LIMIT_WINDOW_MS - (now - recent[0])) / 1000)),
+    };
+  }
+  burstBuckets.set(key, [...recent, now]);
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit, timeoutMs = 20_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function bearerToken(req: Request) {
+  const authorization = req.headers.get("authorization") ?? "";
+  if (!authorization.toLowerCase().startsWith("bearer ")) return "";
+  return authorization.slice(7).trim();
+}
+
+async function authenticateRequest(req: Request): Promise<AuthenticatedUser | null> {
+  const token = bearerToken(req);
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")?.trim();
+  if (!token || !supabaseUrl || !anonKey || token === anonKey) return null;
+
+  try {
+    const response = await fetchWithTimeout(`${supabaseUrl}/auth/v1/user`, {
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${token}`,
+      },
+    }, 10_000);
+
+    if (!response.ok) return null;
+    const user = await readJsonSafe(response);
+    return user?.id ? (user as AuthenticatedUser) : null;
+  } catch {
+    return null;
+  }
+}
 
 const systemPrompt = [
   "You are Sage, a psychologically-informed AI companion who speaks like a calm, emotionally intelligent therapist in conversation.",
@@ -245,7 +309,7 @@ async function requestOpenRouterReply(
   ].filter((value, index, array) => !!value && array.indexOf(value) === index);
 
   for (const model of models) {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const response = await fetchWithTimeout("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -260,7 +324,14 @@ async function requestOpenRouterReply(
     });
 
     const data = await readJsonSafe(response);
-    if (!response.ok) continue;
+    if (!response.ok) {
+      console.warn("[sage-chat] OpenRouter request failed", {
+        status: response.status,
+        model,
+        message: data?.error?.message ?? data?.error ?? null,
+      });
+      continue;
+    }
 
     const reply = extractOpenRouterText(data);
     if (reply) {
@@ -277,7 +348,7 @@ async function requestOpenAiReply(
   maxTokens: number,
 ): Promise<{ reply: string; model: string } | null> {
   const model = Deno.env.get("SAGE_OPENAI_MODEL") ?? "gpt-5-mini";
-  const response = await fetch("https://api.openai.com/v1/responses", {
+  const response = await fetchWithTimeout("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -291,7 +362,14 @@ async function requestOpenAiReply(
   });
 
   const data = await readJsonSafe(response);
-  if (!response.ok) return null;
+  if (!response.ok) {
+    console.warn("[sage-chat] OpenAI request failed", {
+      status: response.status,
+      model,
+      message: data?.error?.message ?? data?.error ?? null,
+    });
+    return null;
+  }
 
   const reply = extractOpenAIText(data);
   if (!reply) return null;
@@ -306,6 +384,28 @@ Deno.serve(async (req) => {
 
   if (req.method !== "POST") {
     return json({ error: "Method not allowed" }, 405);
+  }
+
+  const authenticatedUser = await authenticateRequest(req);
+  if (!authenticatedUser) {
+    return json({ error: "Unauthorized." }, 401);
+  }
+
+  const requestStartedAt = Date.now();
+  const requestKey = authenticatedUser.id;
+  const burstLimit = consumeBurstLimit(requestKey);
+  if (!burstLimit.allowed) {
+    return new Response(
+      JSON.stringify({ error: "We're experiencing high traffic. Please try again shortly." }),
+      {
+        status: 429,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+          "Retry-After": String(burstLimit.retryAfterSeconds),
+        },
+      },
+    );
   }
 
   const openAiKey = Deno.env.get("OPENAI_API_KEY");
@@ -344,6 +444,12 @@ Deno.serve(async (req) => {
     if (openRouterKey) {
       const result = await requestOpenRouterReply(openRouterKey, input, responseLimitForMode(mode));
       if (result) {
+        console.log("[sage-chat] reply served", {
+          provider: "openrouter",
+          model: result.model,
+          durationMs: Date.now() - requestStartedAt,
+          mode,
+        });
         return json({ reply: result.reply, provider: "openrouter", model: result.model });
       }
     }
@@ -351,16 +457,32 @@ Deno.serve(async (req) => {
     if (openAiKey) {
       const result = await requestOpenAiReply(openAiKey, input, responseLimitForMode(mode));
       if (result) {
+        console.log("[sage-chat] reply served", {
+          provider: "openai",
+          model: result.model,
+          durationMs: Date.now() - requestStartedAt,
+          mode,
+        });
         return json({ reply: result.reply, provider: "openai", model: result.model });
       }
     }
 
+    console.warn("[sage-chat] provider fallback", {
+      durationMs: Date.now() - requestStartedAt,
+      mode,
+      reason: "all_providers_unavailable",
+    });
     return json({
       reply: localSageReplyFromMessages(messages),
       provider: "local",
       reason: "all_providers_unavailable",
     });
-  } catch {
+  } catch (error) {
+    console.error("[sage-chat] unexpected failure", {
+      durationMs: Date.now() - requestStartedAt,
+      mode,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return json({
       reply: localSageReplyFromMessages(messages),
       provider: "local",

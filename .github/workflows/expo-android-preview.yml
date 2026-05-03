@@ -1,0 +1,62 @@
+name: Expo Android Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "artifacts/sage-mobile/**"
+      - "docs/**"
+      - "supabase/functions/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/expo-android-preview.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expo-android-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-preview-apk:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Validate Expo token
+        run: |
+          if [ -z "${EXPO_TOKEN}" ]; then
+            echo "Missing EXPO_TOKEN GitHub secret."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Typecheck mobile app
+        run: pnpm --filter @workspace/sage-mobile run typecheck
+
+      - name: Queue Expo cloud APK build
+        working-directory: artifacts/sage-mobile
+        run: npx eas-cli build --platform android --profile preview --non-interactive --no-wait --json > build.json
+
+      - name: Summarize build
+        working-directory: artifacts/sage-mobile
+        run: |
+          node -e "const fs=require('fs'); const raw=fs.readFileSync('build.json','utf8').trim(); console.log(raw); const parsed=JSON.parse(raw); const build=Array.isArray(parsed)?parsed[0]:parsed; const id=build?.id ?? 'unknown'; const url=build?.webUrl ?? build?.buildPageUrl ?? ''; fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Expo Android Preview Build\n\n- Build ID: \`${id}\`\n- Build URL: ${url ? `[Open build](${url})` : 'Not returned'}\n`);"

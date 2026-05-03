@@ -400,38 +400,44 @@ export function SageProvider({ children }: { children: React.ReactNode }) {
 
   const addChatMessage = useCallback(
     (role: "user" | "sage", content: string, conversationId?: string) => {
-      const targetConversationId = conversationId ?? activeChatId ?? chatConversations[0]?.id ?? null;
       const msg: ChatMessage = { id: generateId(), role, content, createdAt: new Date().toISOString() };
+      let nextActiveChatId: string | null = null;
 
-      const baseConversation =
-        chatConversations.find((conversation) => conversation.id === targetConversationId) ?? createChatConversation();
-      const updatedMessages = [...baseConversation.messages, msg];
-      const updatedConversation: ChatConversation = {
-        ...baseConversation,
-        title: deriveChatTitle(updatedMessages),
-        updatedAt: msg.createdAt,
-        messages: updatedMessages,
-      };
+      setChatConversations((prev) => {
+        const targetConversationId = conversationId ?? activeChatId ?? prev[0]?.id ?? null;
+        const baseConversation =
+          prev.find((conversation) => conversation.id === targetConversationId) ?? createChatConversation();
+        const updatedMessages = [...baseConversation.messages, msg];
+        const updatedConversation: ChatConversation = {
+          ...baseConversation,
+          title: deriveChatTitle(updatedMessages),
+          updatedAt: msg.createdAt,
+          messages: updatedMessages,
+        };
+        const nextConversations = [
+          updatedConversation,
+          ...prev.filter((conversation) => conversation.id !== updatedConversation.id),
+        ];
+        nextActiveChatId = updatedConversation.id;
+        persistChats(nextConversations, updatedConversation.id);
+        return nextConversations;
+      });
 
-      const nextConversations = [
-        updatedConversation,
-        ...chatConversations.filter((conversation) => conversation.id !== updatedConversation.id),
-      ];
-
-      setChatConversations(nextConversations);
-      setActiveChatId(updatedConversation.id);
-      persistChats(nextConversations, updatedConversation.id);
+      setActiveChatId((current) => nextActiveChatId ?? current ?? conversationId ?? activeChatId ?? null);
     },
-    [activeChatId, chatConversations, persistChats]
+    [activeChatId, persistChats]
   );
 
   const openChatConversation = useCallback(
     (id: string) => {
-      if (!chatConversations.some((conversation) => conversation.id === id)) return;
+      setChatConversations((prev) => {
+        if (!prev.some((conversation) => conversation.id === id)) return prev;
+        persistChats(prev, id);
+        return prev;
+      });
       setActiveChatId(id);
-      persistChats(chatConversations, id);
     },
-    [chatConversations, persistChats]
+    [persistChats]
   );
 
   const startNewChat = useCallback(() => {

@@ -1,5 +1,5 @@
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
-import { Feather } from "@expo/vector-icons";
+import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import React, { ComponentProps, useEffect, useRef } from "react";
 import { Animated, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -7,11 +7,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColors } from "@/hooks/useColors";
 
 type FeatherName = ComponentProps<typeof Feather>["name"];
+type MaterialIconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
 
 interface TabDef {
   route: string;
   label: string;
-  icon: FeatherName;
+  icon: FeatherName | MaterialIconName;
+  iconFamily?: "feather" | "material";
   glow: string;
 }
 
@@ -19,7 +21,7 @@ const TABS: TabDef[] = [
   { route: "index",      label: "Home",       icon: "home",           glow: "#1aba8f" },
   { route: "checkin",    label: "Check In",   icon: "heart",          glow: "#f472b6" },
   { route: "journal",    label: "Journal",    icon: "book-open",      glow: "#a78bfa" },
-  { route: "challenges", label: "Challenges", icon: "zap",            glow: "#fbbf24" },
+  { route: "challenges", label: "Reframe",   icon: "brain",          iconFamily: "material", glow: "#a78bfa" },
   { route: "sage",       label: "Sage",       icon: "message-circle", glow: "#60a5fa" },
   { route: "sleep",      label: "Sleep",      icon: "moon",           glow: "#818cf8" },
 ];
@@ -69,6 +71,7 @@ export function GlowTabBar({ state, navigation }: BottomTabBarProps) {
         const route = visibleRoutes[i];
         const isActive = i === activeVisibleIdx;
         const anim = anims[i];
+        const tabGlow = tab.route === "challenges" ? colors.primary : tab.glow;
 
         const lift = anim.interpolate({ inputRange: [0, 1], outputRange: [0, -18] });
         const labelOpacity = anim.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 0, 0] });
@@ -97,19 +100,27 @@ export function GlowTabBar({ state, navigation }: BottomTabBarProps) {
               style={[
                 styles.iconCircle,
                 {
-                  backgroundColor: isActive ? tab.glow : "transparent",
+                  backgroundColor: isActive ? tabGlow : "transparent",
                   transform: [{ translateY: lift }],
                   boxShadow: isActive
-                    ? `0px 8px 18px ${tab.glow}AA`
+                    ? `0px 8px 18px ${tabGlow}AA`
                     : undefined,
                 },
               ]}
             >
-              <Feather
-                name={tab.icon}
-                size={20}
-                color={isActive ? "#fff" : colors.mutedForeground}
-              />
+              {tab.iconFamily === "material" ? (
+                <MaterialCommunityIcons
+                  name={tab.icon as MaterialIconName}
+                  size={21}
+                  color={isActive ? "#fff" : colors.mutedForeground}
+                />
+              ) : (
+                <Feather
+                  name={tab.icon as FeatherName}
+                  size={20}
+                  color={isActive ? "#fff" : colors.mutedForeground}
+                />
+              )}
             </Animated.View>
 
             {/* Label — fades out when icon lifts */}
@@ -118,7 +129,7 @@ export function GlowTabBar({ state, navigation }: BottomTabBarProps) {
               style={[
                 styles.label,
                 {
-                  color: tab.glow,
+                  color: tabGlow,
                   fontFamily: "Inter_500Medium",
                   opacity: labelOpacity,
                 },
@@ -129,7 +140,7 @@ export function GlowTabBar({ state, navigation }: BottomTabBarProps) {
 
             {/* Active indicator dot */}
             <Animated.View
-              style={[styles.dot, { backgroundColor: tab.glow, opacity: dotOpacity }]}
+              style={[styles.dot, { backgroundColor: tabGlow, opacity: dotOpacity }]}
             />
           </Pressable>
         );

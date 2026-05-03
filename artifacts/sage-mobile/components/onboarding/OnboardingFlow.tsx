@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Alert,
   Animated,
   Easing,
   Image,
@@ -12,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { router } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -35,6 +37,8 @@ import {
 } from "@/store/useOnboardingStore";
 import { useTheme } from "@/context/ThemeContext";
 import { THEMES } from "@/constants/themes";
+import { LEGAL_DOCUMENTS, LegalDocumentSlug } from "@/constants/legalDocuments";
+import { syncOwnerUserSummary } from "@/services/ownerIntake";
 
 function newGuestId() {
   return "guest_" + Math.random().toString(36).slice(2, 10);
@@ -63,12 +67,160 @@ type PendingAuthState = {
   password: string;
   name: string;
   resendStrategy: "otp" | "signup";
+  verifyType: "email" | "signup";
   localCode?: string;
+  legalConsent?: LegalConsentRecord;
+};
+
+type LegalConsentRecord = {
+  email: string;
+  agreedAt: string;
+  termsVersion: string;
+  privacyVersion: string;
 };
 
 const AUTH_EMAIL_KEY = "sage_auth_email";
 const AUTH_PASSWORD_KEY = "sage_auth_password";
 const AUTH_NAME_KEY = "sage_auth_name";
+const AUTH_RATE_LIMIT_KEY = "sage_auth_rate_limit";
+const LEGAL_CONSENT_KEY = "sage_legal_consent";
+const AUTH_WINDOW_MS = 60_000;
+const AUTH_LIMIT_PER_WINDOW = 5;
+
+type RateLimitStore = Record<string, number[]>;
+
+function formatRetryDelay(ms: number) {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+async function readRateLimitStore() {
+  const raw = await AsyncStorage.getItem(AUTH_RATE_LIMIT_KEY);
+  if (!raw) return {} as RateLimitStore;
+  try {
+    const parsed = JSON.parse(raw) as RateLimitStore;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function consumeRateLimit(action: string, key: string, limit = AUTH_LIMIT_PER_WINDOW, windowMs = AUTH_WINDOW_MS) {
+  const now = Date.now();
+  const bucketKey = `${action}:${key}`;
+  const store = await readRateLimitStore();
+  const recent = (store[bucketKey] ?? []).filter((timestamp) => now - timestamp < windowMs);
+  if (recent.length >= limit) {
+    return {
+      allowed: false,
+      retryAfterMs: windowMs - (now - recent[0]),
+    };
+  }
+  const nextStore: RateLimitStore = { ...store, [bucketKey]: [...recent, now] };
+  await AsyncStorage.setItem(AUTH_RATE_LIMIT_KEY, JSON.stringify(nextStore));
+  return { allowed: true, retryAfterMs: 0 };
+}
+
+async function peekRateLimit(action: string, key: string, limit = AUTH_LIMIT_PER_WINDOW, windowMs = AUTH_WINDOW_MS) {
+  const now = Date.now();
+  const bucketKey = `${action}:${key}`;
+  const store = await readRateLimitStore();
+  const recent = (store[bucketKey] ?? []).filter((timestamp) => now - timestamp < windowMs);
+  return {
+    allowed: recent.length < limit,
+    attempts: recent.length,
+    retryAfterMs: recent.length >= limit ? windowMs - (now - recent[0]) : 0,
+  };
+}
+
+async function resetRateLimit(action: string, key: string) {
+  const bucketKey = `${action}:${key}`;
+  const store = await readRateLimitStore();
+  if (!(bucketKey in store)) return;
+  delete store[bucketKey];
+  await AsyncStorage.setItem(AUTH_RATE_LIMIT_KEY, JSON.stringify(store));
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function isRetryableAuthError(message: string) {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("network") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("fetch") ||
+    lower.includes("temporarily unavailable")
+  );
+}
+
+async function retryAuthOnce<T>(task: () => Promise<T>) {
+  try {
+    return await task();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (!isRetryableAuthError(message)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return task();
+  }
+}
+
+function mapAuthError(message: string, context: "signin" | "signup" | "verify" | "resend" | "reset") {
+  const lower = message.toLowerCase();
+
+  if (lower.includes("rate limit")) {
+    return "Too many attempts. Please wait a few minutes before trying again.";
+  }
+  if (lower.includes("expired") || lower.includes("token has expired")) {
+    return context === "verify"
+      ? "That code has expired. Tap resend code to get a fresh one."
+      : "That code is no longer valid. Please request a new one.";
+  }
+  if (lower.includes("invalid token") || lower.includes("invalid otp") || lower.includes("token is invalid")) {
+    return "That code does not match the latest email. Please check it and try again.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Your email still needs to be confirmed. Use the latest code in your inbox.";
+  }
+  if (lower.includes("invalid login credentials")) {
+    return "Incorrect email or password.";
+  }
+  if (lower.includes("failed to fetch") || lower.includes("network") || lower.includes("timed out") || lower.includes("timeout")) {
+    if (context === "reset") {
+      return "We could not send the reset email right now. Please try again in a moment.";
+    }
+    return "We could not reach Sage right now. Please try again in a moment.";
+  }
+
+  return message;
+}
+
+async function persistLegalConsent(record: LegalConsentRecord) {
+  const raw = await AsyncStorage.getItem(LEGAL_CONSENT_KEY);
+  let nextStore: Record<string, LegalConsentRecord> = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, LegalConsentRecord>;
+      if (parsed && typeof parsed === "object") nextStore = parsed;
+    } catch {}
+  }
+  nextStore[record.email] = record;
+  await AsyncStorage.setItem(LEGAL_CONSENT_KEY, JSON.stringify(nextStore));
+}
 
 async function setLocalAuthRecord(email: string, password: string, name: string) {
   await Promise.all([
@@ -236,7 +388,9 @@ function CheckRow({
       <View style={[s.checkbox, checked && s.checkboxChecked]}>
         {checked && <Feather name="check" size={12} color={BG} />}
       </View>
-      <Text style={s.checkText}>{children}</Text>
+      <View style={s.checkContent}>
+        {typeof children === "string" ? <Text style={s.checkText}>{children}</Text> : children}
+      </View>
     </TouchableOpacity>
   );
 }
@@ -255,13 +409,16 @@ function Step1() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [agreedToLegal, setAgreedToLegal] = useState(false);
 
   // OTP step
   const [otpStep, setOtpStep] = useState(false);
   const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
   const [otpDevHint, setOtpDevHint] = useState(""); // kept for UI compat
   const [otpError, setOtpError] = useState("");
+  const [otpNotice, setOtpNotice] = useState("");
   const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpResending, setOtpResending] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const otpRefs = useRef<Array<TextInput | null>>([null, null, null, null, null, null]);
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -296,8 +453,26 @@ function Step1() {
     return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
-  function startCooldown() {
-    setResendCooldown(60);
+  function buildLegalConsent(emailAddress: string): LegalConsentRecord {
+    return {
+      email: emailAddress,
+      agreedAt: new Date().toISOString(),
+      termsVersion: LEGAL_DOCUMENTS.terms.updatedAt,
+      privacyVersion: LEGAL_DOCUMENTS.privacy.updatedAt,
+    };
+  }
+
+  function openLegalDocument(slug: LegalDocumentSlug) {
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      router.push(`/legal/${slug}` as never);
+    } catch {
+      Alert.alert("Could not open that page", "Please try again in a moment.");
+    }
+  }
+
+  function startCooldown(seconds = 60) {
+    setResendCooldown(seconds);
     if (cooldownRef.current) clearInterval(cooldownRef.current);
     cooldownRef.current = setInterval(() => {
       setResendCooldown((prev) => {
@@ -308,21 +483,33 @@ function Step1() {
   }
 
   // Route verification through Supabase so sign-in and sign-up share one email-code flow
-  function openOtpStep(nextPending: PendingAuthState, devCode = "") {
+  function openOtpStep(nextPending: PendingAuthState, devCode = "", notice?: string) {
     pendingAuth.current = devCode ? { ...nextPending, localCode: devCode } : nextPending;
     setOtpDigits(["", "", "", "", "", ""]);
     setOtpError("");
     setOtpDevHint(devCode);
+    setOtpNotice(
+      notice ??
+        (nextPending.verifyType === "signup"
+          ? `Use the latest 6-digit verification code for ${nextPending.email}.`
+          : `Enter the fresh sign-in code sent to ${nextPending.email}.`)
+    );
     setOtpStep(true);
     startCooldown();
     store.setAuthSent(true);
   }
 
   async function sendSupabaseOtp(emailAddress: string) {
-    const { error } = await supabase.auth.signInWithOtp({
-      email: emailAddress,
-      options: { shouldCreateUser: false },
-    });
+    const { error } = await retryAuthOnce(() =>
+      withTimeout(
+        supabase.auth.signInWithOtp({
+          email: emailAddress,
+          options: { shouldCreateUser: false },
+        }),
+        15_000,
+        "Sending the code is taking longer than usual. Please try again."
+      )
+    );
     if (error) throw new Error(error.message);
   }
 
@@ -333,10 +520,16 @@ function Step1() {
     }
 
     if (nextPending.resendStrategy === "signup") {
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email: nextPending.email,
-      });
+      const { error } = await retryAuthOnce(() =>
+        withTimeout(
+          supabase.auth.resend({
+            type: "signup",
+            email: nextPending.email,
+          }),
+          15_000,
+          "Sending the code is taking longer than usual. Please try again."
+        )
+      );
       if (error) throw new Error(error.message);
       openOtpStep(nextPending);
       return;
@@ -352,16 +545,33 @@ function Step1() {
       if (!name.trim()) { setError("Please enter your name."); return; }
       if (!isValidEmail(email)) { setError("Please enter a valid email address."); return; }
       if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
+      if (!agreedToLegal) { setError("Please agree to the Terms of Service and Privacy Policy to continue."); return; }
       setLoading(true);
       try {
         const addr = normalizeEmail(email);
         const trimmedName = name.trim();
+        const rateLimit = await consumeRateLimit("signup", addr);
+        if (!rateLimit.allowed) {
+          throw new Error(`Too many attempts. Please wait ${formatRetryDelay(rateLimit.retryAfterMs)} before trying again.`);
+        }
+        const legalConsent = buildLegalConsent(addr);
         if (supabaseConfigured) {
-          const { data, error: signUpError } = await supabase.auth.signUp({
-            email: addr,
-            password,
-            options: { data: { name: trimmedName } },
-          });
+          const { data, error: signUpError } = await withTimeout(
+            supabase.auth.signUp({
+              email: addr,
+              password,
+              options: {
+                data: {
+                  name: trimmedName,
+                  legalConsentAt: legalConsent.agreedAt,
+                  legalTermsVersion: legalConsent.termsVersion,
+                  legalPrivacyVersion: legalConsent.privacyVersion,
+                },
+              },
+            }),
+            20_000,
+            "Creating your account is taking longer than usual. Please try again."
+          );
           if (signUpError) {
             console.error("[Sage Auth] signUp error:", {
               message: signUpError.message,
@@ -387,17 +597,14 @@ function Step1() {
           email: addr,
           password,
           name: trimmedName,
-          resendStrategy: "otp",
+          resendStrategy: "signup",
+          verifyType: "signup",
+          legalConsent,
         };
 
-        try {
-          await startOtpChallenge(nextPending);
-        } catch (otpError) {
-          if (!supabaseConfigured) throw otpError;
-          await startOtpChallenge({ ...nextPending, resendStrategy: "signup" });
-        }
+        openOtpStep(nextPending, "", `Enter the 6-digit code we emailed to ${addr}.`);
       } catch (e) {
-        setError((e as Error).message);
+        setError(mapAuthError((e as Error).message, "signup"));
       } finally {
         setLoading(false);
       }
@@ -407,21 +614,33 @@ function Step1() {
       setLoading(true);
       try {
         const addr = normalizeEmail(email);
+        const rateLimit = await peekRateLimit("signin", addr);
+        if (!rateLimit.allowed) {
+          throw new Error(`Too many attempts. Please wait ${formatRetryDelay(rateLimit.retryAfterMs)} before trying again.`);
+        }
         if (supabaseConfigured) {
-          const { error: signInError } = await supabase.auth.signInWithPassword({ email: addr, password });
+          const { error: signInError } = await withTimeout(
+            supabase.auth.signInWithPassword({ email: addr, password }),
+            15_000,
+            "Signing you in is taking longer than usual. Please try again."
+          );
           if (signInError) {
             if (signInError.message.toLowerCase().includes("email not confirmed")) {
+              await resetRateLimit("signin", addr).catch(() => {});
               await startOtpChallenge({
                 mode: "signin",
                 email: addr,
                 password,
                 name: "",
                 resendStrategy: "signup",
+                verifyType: "signup",
               });
               return;
             }
+            await consumeRateLimit("signin", addr);
             throw new Error("Incorrect email or password.");
           }
+          await resetRateLimit("signin", addr).catch(() => {});
           await supabase.auth.signOut().catch(() => {});
           await startOtpChallenge({
             mode: "signin",
@@ -429,21 +648,28 @@ function Step1() {
             password,
             name: "",
             resendStrategy: "otp",
+            verifyType: "email",
           });
         } else {
           const { email: storedEmail, password: storedPassword, name: storedName } = await getLocalAuthRecord();
           if (!storedEmail) { setError("No account found. Please create one first."); setMode("signup"); return; }
-          if (addr !== storedEmail || password !== storedPassword) { setError("Incorrect email or password."); return; }
+          if (addr !== storedEmail || password !== storedPassword) {
+            await consumeRateLimit("signin", addr);
+            setError("Incorrect email or password.");
+            return;
+          }
+          await resetRateLimit("signin", addr).catch(() => {});
           await startOtpChallenge({
             mode: "signin",
             email: storedEmail,
             password,
             name: storedName ?? "",
             resendStrategy: "otp",
+            verifyType: "email",
           });
         }
       } catch (e) {
-        setError((e as Error).message);
+        setError(mapAuthError((e as Error).message, "signin"));
       } finally {
         setLoading(false);
       }
@@ -460,6 +686,13 @@ function Step1() {
     if (entered.length < 6) { setOtpError("Please enter all 6 digits."); return; }
     setOtpVerifying(true);
     setOtpError("");
+    let verifiedUserId = "";
+    const rateLimit = await consumeRateLimit("verify", pending.email, 8, 5 * 60_000);
+    if (!rateLimit.allowed) {
+      setOtpVerifying(false);
+      setOtpError(`Too many attempts. Please wait ${formatRetryDelay(rateLimit.retryAfterMs)} before trying again.`);
+      return;
+    }
     try {
       // Verify the code through Supabase, or locally in dev fallback mode
       if (!supabaseConfigured && entered !== pending.localCode) {
@@ -468,34 +701,50 @@ function Step1() {
       }
       if (supabaseConfigured) {
         // OTP confirmed — now create a real Supabase session with stored credentials
-        const { data, error: verifyError } = await supabase.auth.verifyOtp({
-          email: pending.email,
-          token: entered,
-          type: "email",
-        });
+        const { data, error: verifyError } = await withTimeout(
+          supabase.auth.verifyOtp({
+            email: pending.email,
+            token: entered,
+            type: pending.verifyType,
+          }),
+          15_000,
+          "Verifying your code is taking longer than usual. Please try again."
+        );
         if (verifyError) {
           console.error("[Sage Auth] verifyOtp error:", verifyError.message);
-          setOtpError(verifyError.message);
+          setOtpError(mapAuthError(verifyError.message, "verify"));
           return;
         }
+        verifiedUserId = data.user?.id ?? "";
         store.setEmail(pending.email);
-        store.setUserId(data.user?.id ?? "user_" + Date.now());
+        store.setUserId(verifiedUserId || "user_" + Date.now());
       } else {
+        verifiedUserId = `local:${pending.email}`;
         store.setEmail(pending.email);
         store.setUserId("user_" + Date.now());
       }
+      if (pending.legalConsent) {
+        await persistLegalConsent(pending.legalConsent).catch(() => {});
+      }
+      void syncOwnerUserSummary({
+        source: pending.mode === "signup" ? "auth_signup" : "auth_signin",
+        email: pending.email,
+        userId: verifiedUserId,
+        profileName: pending.name,
+        legalConsent: pending.legalConsent,
+      }).catch(() => {});
       pendingAuth.current = null;
       store.setAuthSent(false);
       store.nextStep();
-    } catch {
-      setOtpError("Could not verify code. Check your connection and try again.");
+    } catch (e) {
+      setOtpError(mapAuthError((e as Error).message || "Could not verify code. Check your connection and try again.", "verify"));
     } finally {
       setOtpVerifying(false);
     }
   }
 
   async function handleResendOtp() {
-    if (resendCooldown > 0) return;
+    if (resendCooldown > 0 || otpResending) return;
     const pending = pendingAuth.current;
     if (!pending) {
       setOtpError("Start again and request a new code.");
@@ -504,11 +753,17 @@ function Step1() {
     setOtpDigits(["", "", "", "", "", ""]);
     setOtpError("");
     setOtpDevHint("");
+    setOtpResending(true);
     try {
-      // Resend the same challenge strategy we used when the code was first requested
+      const rateLimit = await consumeRateLimit("resend", `${pending.email}:${pending.verifyType}`);
+      if (!rateLimit.allowed) {
+        throw new Error(`Too many attempts. Please wait ${formatRetryDelay(rateLimit.retryAfterMs)} before trying again.`);
+      }
       await startOtpChallenge({ ...pending, localCode: undefined });
     } catch (e) {
-      setOtpError((e as Error).message);
+      setOtpError(mapAuthError((e as Error).message, "resend"));
+    } finally {
+      setOtpResending(false);
     }
   }
 
@@ -523,11 +778,20 @@ function Step1() {
       if (!supabaseConfigured) {
         throw new Error("Password reset email is not configured yet.");
       }
-      const { error } = await supabase.auth.resetPasswordForEmail(normalizeEmail(fpEmail));
+      const addr = normalizeEmail(fpEmail);
+      const rateLimit = await consumeRateLimit("reset", addr);
+      if (!rateLimit.allowed) {
+        throw new Error(`Too many attempts. Please wait ${formatRetryDelay(rateLimit.retryAfterMs)} before trying again.`);
+      }
+      const { error } = await withTimeout(
+        supabase.auth.resetPasswordForEmail(addr),
+        15_000,
+        "Sending the reset email is taking longer than usual. Please try again."
+      );
       if (error) throw new Error(error.message);
       setFpSent(true);
     } catch (e) {
-      setFpError((e as Error).message);
+      setFpError(mapAuthError((e as Error).message, "reset"));
     } finally {
       setFpLoading(false);
     }
@@ -687,8 +951,9 @@ function Step1() {
                 <View style={{ alignItems: "center", gap: 6 }}>
                   <Text style={[s.authCardTitle, { textAlign: "center" }]}>Check your email</Text>
                   <Text style={[s.authCardSub, { textAlign: "center" }]}>
-                    We sent a 6-digit code to{"\n"}
-                    <Text style={{ fontFamily: "Inter_600SemiBold" }}>{maskedEmail}</Text>
+                    {otpNotice || "We sent a 6-digit code to"}
+                    {otpNotice ? "" : "\n"}
+                    {!otpNotice ? <Text style={{ fontFamily: "Inter_600SemiBold" }}>{maskedEmail}</Text> : null}
                   </Text>
                 </View>
 
@@ -741,18 +1006,18 @@ function Step1() {
                   disabled={otpVerifying}
                   activeOpacity={0.85}
                 >
-                  <Text style={s.authSubmitTxt}>{otpVerifying ? "Verifying…" : "Verify Code"}</Text>
+                  <Text style={s.authSubmitTxt}>{otpVerifying ? "Verifying..." : "Verify Code"}</Text>
                 </TouchableOpacity>
 
                 <View style={{ alignItems: "center", gap: 4 }}>
                   <Text style={[s.authToggleTxt, { textAlign: "center" }]}>Didn't receive it?</Text>
                   <TouchableOpacity
                     onPress={handleResendOtp}
-                    disabled={resendCooldown > 0}
+                    disabled={resendCooldown > 0 || otpResending}
                     activeOpacity={0.7}
                   >
-                    <Text style={[s.authToggleLink, resendCooldown > 0 && { opacity: 0.4 }]}>
-                      {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
+                    <Text style={[s.authToggleLink, (resendCooldown > 0 || otpResending) && { opacity: 0.4 }]}>
+                      {otpResending ? "Sending..." : resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -760,7 +1025,7 @@ function Step1() {
             </View>
 
             <View style={s.authFooter}>
-              <TouchableOpacity onPress={() => { pendingAuth.current = null; store.setAuthSent(false); setOtpStep(false); setOtpDigits(["","","","","",""]); setOtpError(""); setOtpDevHint(""); }}>
+              <TouchableOpacity onPress={() => { pendingAuth.current = null; store.setAuthSent(false); setOtpStep(false); setOtpDigits(["","","","","",""]); setOtpError(""); setOtpDevHint(""); setOtpNotice(""); }}>
                 <Text style={[s.guestText, { fontSize: 13 }]}>← Back to sign in</Text>
               </TouchableOpacity>
             </View>
@@ -854,6 +1119,38 @@ function Step1() {
                 </TouchableOpacity>
               </View>
 
+              {isSignUp && (
+                <View style={s.legalAgreementWrap}>
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: agreedToLegal }}
+                    style={[s.authLegalRow, agreedToLegal && s.authLegalRowSelected]}
+                    onPress={() => {
+                      setAgreedToLegal((value) => !value);
+                      setError("");
+                    }}
+                  >
+                    <View style={[s.checkbox, s.authLegalCheckbox, agreedToLegal && s.checkboxChecked]}>
+                      {agreedToLegal && <Feather name="check" size={12} color={BG} />}
+                    </View>
+                    <View style={s.authLegalCopy}>
+                      <Text style={s.authLegalText}>
+                        I agree to the{" "}
+                        <Text accessibilityRole="link" onPress={() => openLegalDocument("terms")} style={s.inlineLegalLink}>
+                          Terms of Service
+                        </Text>{" "}
+                        and{" "}
+                        <Text accessibilityRole="link" onPress={() => openLegalDocument("privacy")} style={s.inlineLegalLink}>
+                          Privacy Policy
+                        </Text>
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                  {!agreedToLegal ? <Text style={s.legalAgreementHint}>Required before you can sign up.</Text> : null}
+                </View>
+              )}
+
               {!isSignUp && (
                 <TouchableOpacity
                   onPress={() => { setScreen("forgotPassword"); setFpEmail(email); setFpError(""); setFpSent(false); }}
@@ -867,13 +1164,13 @@ function Step1() {
               {error ? <Text style={s.authError}>{error}</Text> : null}
 
               <TouchableOpacity
-                style={[s.authSubmitBtn, loading && s.primaryBtnDisabled]}
+                style={[s.authSubmitBtn, (loading || (isSignUp && !agreedToLegal)) && s.primaryBtnDisabled]}
                 onPress={handleSubmit}
-                disabled={loading}
+                disabled={loading || (isSignUp && !agreedToLegal)}
                 activeOpacity={0.85}
               >
                 <Text style={s.authSubmitTxt}>
-                  {loading ? "Please wait…" : isSignUp ? "Create Account" : "Sign In"}
+                  {loading ? "Please wait..." : isSignUp ? "Sign Up" : "Sign In"}
                 </Text>
               </TouchableOpacity>
 
@@ -884,7 +1181,7 @@ function Step1() {
                 <Text style={s.authToggleTxt}>
                   {isSignUp ? "Already have an account? " : "New to Sage? "}
                   <Text style={s.authToggleLink}>
-                    {isSignUp ? "Sign In" : "Create Account"}
+                    {isSignUp ? "Sign In" : "Sign Up"}
                   </Text>
                 </Text>
               </TouchableOpacity>
@@ -894,11 +1191,26 @@ function Step1() {
               <TouchableOpacity onPress={handleGuest} style={s.guestBtn}>
                 <Text style={s.guestText}>Continue as Guest</Text>
               </TouchableOpacity>
-              <Text style={s.legalText}>
-                By continuing, you agree to our{" "}
-                <Text style={s.legalLink}>Terms of Service</Text> and{" "}
-                <Text style={s.legalLink}>Privacy Policy</Text>. Must be 18+ to use Sage.
-              </Text>
+              <View style={s.authFooterLegalWrap}>
+                <Text style={s.legalText}>By continuing, you agree to our </Text>
+                <TouchableOpacity
+                  accessibilityRole="link"
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => openLegalDocument("terms")}
+                >
+                  <Text style={s.legalLink}>Terms of Service</Text>
+                </TouchableOpacity>
+                <Text style={s.legalText}> and </Text>
+                <TouchableOpacity
+                  accessibilityRole="link"
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => openLegalDocument("privacy")}
+                >
+                  <Text style={s.legalLink}>Privacy Policy</Text>
+                </TouchableOpacity>
+                <Text style={s.legalText}>.</Text>
+              </View>
+              <Text style={s.legalCaption}>Must be 18+ to use Sage.</Text>
             </View>
           </View>
         </Animated.View>
@@ -1112,93 +1424,101 @@ function Step4() {
   }, []);
 
   return (
-    <Animated.View style={[s.stepContent, { opacity: fade }]}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
-        <Text style={[s.stepTitle, { fontSize: 28 }]}>Meet Sage, your AI guide</Text>
-        <Text style={[s.stepSubtitle, { marginTop: 0 }]}>
-          Sage is a reflection tool, not a medical professional. Choose how you'd like it to speak to you.
-        </Text>
-
-        <View style={s.voiceList}>
-          {VOICES.map((v) => {
-            const selected = store.sageVoice === v.id;
-            return (
-              <TouchableOpacity
-                key={v.id}
-                style={[s.voiceCard, selected && s.voiceCardSelected]}
-                onPress={() => {
-                  Haptics.selectionAsync();
-                  store.setSageVoice(v.id);
-                }}
-                activeOpacity={0.8}
-              >
-                <Text style={s.voiceEmoji}>{v.emoji}</Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={[s.voiceLabel, selected && s.voiceLabelSelected]}>
-                    {v.label}
-                  </Text>
-                  <Text style={s.voiceDesc}>{v.desc}</Text>
-                </View>
-                {selected && (
-                  <View style={s.voiceCheck}>
-                    <Feather name="check" size={12} color={BG} />
-                  </View>
-                )}
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        <View style={s.memoryRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.memoryLabel}>Encrypted Memory</Text>
-            <Text style={s.memoryDesc}>
-              Allow Sage to retain context across sessions using locally
-              encrypted vectors.
-            </Text>
-          </View>
-          <TouchableOpacity
-            onPress={() => store.setMemoryOptIn(!store.memoryOptIn)}
-            style={[s.toggle, store.memoryOptIn && s.toggleOn]}
-            activeOpacity={0.8}
-          >
-            <View
-              style={[
-                s.toggleThumb,
-                store.memoryOptIn && s.toggleThumbOn,
-              ]}
-            />
-          </TouchableOpacity>
-        </View>
-
-        <View style={s.clinicalCard}>
-          <Feather name="alert-circle" size={18} color={MUTED} style={{ marginBottom: 8 }} />
-          <Text style={s.clinicalText}>
-            Sage does not provide medical advice, diagnosis, or treatment, and
-            is not a substitute for professional therapy or crisis support.
+    <Animated.View style={[s.stepContent, s.voiceStepContent, { opacity: fade }]}>
+      <View style={s.voiceStepLayout}>
+        <View style={s.voiceStepIntro}>
+          <Text style={s.voiceStepTitle}>Meet Sage</Text>
+          <Text style={s.voiceStepSubtitle}>
+            Choose Sage&apos;s tone, memory setting, and confirm the support boundary.
           </Text>
         </View>
 
-        <CheckRow
-          checked={store.agreedToClinicalDisclaimer}
-          onToggle={() =>
-            store.setAgreedToClinicalDisclaimer(
-              !store.agreedToClinicalDisclaimer
-            )
-          }
-        >
-          I understand Sage does not provide medical advice, diagnosis, or
-          treatment, and is not a substitute for professional therapy or crisis
-          support.
-        </CheckRow>
+        <View style={s.voiceStepBody}>
+          <View style={s.voiceListCompact}>
+            {VOICES.map((v) => {
+              const selected = store.sageVoice === v.id;
+              return (
+                <TouchableOpacity
+                  key={v.id}
+                  style={[s.voiceCard, s.voiceCardCompact, selected && s.voiceCardSelected]}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    store.setSageVoice(v.id);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={s.voiceEmojiCompact}>{v.emoji}</Text>
+                  <View style={s.voiceCopy}>
+                    <Text style={[s.voiceLabel, s.voiceLabelCompact, selected && s.voiceLabelSelected]}>
+                      {v.label}
+                    </Text>
+                    <Text style={s.voiceDescCompact}>{v.desc}</Text>
+                  </View>
+                  {selected ? (
+                    <View style={s.voiceCheck}>
+                      <Feather name="check" size={12} color={BG} />
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
 
-        <PrimaryBtn
-          label="Continue"
-          onPress={store.nextStep}
-          disabled={!store.agreedToClinicalDisclaimer}
-        />
-        <View style={{ height: 16 }} />
-      </ScrollView>
+          <View style={[s.memoryRow, s.memoryRowCompact]}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.memoryLabel}>Encrypted Memory</Text>
+              <Text style={s.memoryDescCompact}>
+                Retain context across sessions using locally encrypted vectors.
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => store.setMemoryOptIn(!store.memoryOptIn)}
+              style={[s.toggle, store.memoryOptIn && s.toggleOn]}
+              activeOpacity={0.8}
+            >
+              <View
+                style={[
+                  s.toggleThumb,
+                  store.memoryOptIn && s.toggleThumbOn,
+                ]}
+              />
+            </TouchableOpacity>
+          </View>
+
+          <View style={s.clinicalCardCompact}>
+            <View style={s.clinicalCardHeader}>
+              <Feather name="alert-circle" size={16} color={MUTED} />
+              <Text style={s.clinicalCardTitle}>Not medical or crisis care</Text>
+            </View>
+            <Text style={s.clinicalTextCompact}>
+              Sage does not provide medical advice, diagnosis, treatment, therapy,
+              or crisis support.
+            </Text>
+          </View>
+
+          <CheckRow
+            checked={store.agreedToClinicalDisclaimer}
+            onToggle={() =>
+              store.setAgreedToClinicalDisclaimer(
+                !store.agreedToClinicalDisclaimer
+              )
+            }
+          >
+            <Text style={s.clinicalCheckText}>
+              I understand Sage is not medical advice,{"\n"}
+              treatment, therapy, or crisis support.
+            </Text>
+          </CheckRow>
+        </View>
+
+        <View style={s.voiceStepFooter}>
+          <PrimaryBtn
+            label="Continue"
+            onPress={store.nextStep}
+            disabled={!store.agreedToClinicalDisclaimer}
+          />
+        </View>
+      </View>
     </Animated.View>
   );
 }
@@ -1743,9 +2063,25 @@ const s = StyleSheet.create({
     textAlign: "center",
     fontFamily: "Inter_400Regular",
     lineHeight: 16,
-    marginTop: -4,
+  },
+  authFooterLegalWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "center",
+    columnGap: 0,
+    rowGap: 0,
+    maxWidth: 320,
   },
   legalLink: { color: ACCENT, textDecorationLine: "underline" },
+  legalCaption: {
+    fontSize: 11,
+    color: MUTED,
+    textAlign: "center",
+    fontFamily: "Inter_400Regular",
+    lineHeight: 16,
+    marginTop: 4,
+  },
 
   sentCard: {
     alignItems: "center",
@@ -1774,6 +2110,12 @@ const s = StyleSheet.create({
     flexDirection: "row",
     gap: 12,
     alignItems: "flex-start",
+    paddingVertical: 2,
+  },
+  checkContent: {
+    flex: 1,
+    minWidth: 0,
+    paddingTop: 1,
   },
   checkbox: {
     width: 22,
@@ -1793,6 +2135,51 @@ const s = StyleSheet.create({
     color: MUTED,
     lineHeight: 19,
     fontFamily: "Inter_400Regular",
+  },
+  inlineLegalLink: {
+    color: ACCENT2,
+    textDecorationLine: "underline",
+    fontFamily: "Inter_600SemiBold",
+  },
+  legalAgreementWrap: {
+    gap: 7,
+    marginTop: 4,
+  },
+  authLegalRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 12,
+    backgroundColor: BG2,
+    borderWidth: 1,
+    borderColor: BORDER,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  authLegalRowSelected: {
+    borderColor: ACCENT,
+    backgroundColor: "#0d2b22",
+  },
+  authLegalCheckbox: {
+    marginTop: 1,
+  },
+  authLegalCopy: {
+    flex: 1,
+    minWidth: 0,
+    paddingRight: 4,
+  },
+  authLegalText: {
+    fontSize: 12.5,
+    color: TEXT,
+    lineHeight: 18,
+    fontFamily: "Inter_400Regular",
+  },
+  legalAgreementHint: {
+    color: MUTED,
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: "Inter_400Regular",
+    paddingLeft: 48,
   },
 
   valuesGrid: {
@@ -1947,6 +2334,37 @@ const s = StyleSheet.create({
   timeChipTextSelected: { color: TEXT },
 
   voiceList: { gap: 13 },
+  voiceListCompact: { gap: 9 },
+  voiceStepContent: {
+    paddingTop: 12,
+    paddingBottom: 14,
+  },
+  voiceStepLayout: {
+    flex: 1,
+    gap: 12,
+  },
+  voiceStepIntro: {
+    gap: 4,
+  },
+  voiceStepBody: {
+    flex: 1,
+    gap: 8,
+  },
+  voiceStepFooter: {
+    marginTop: "auto",
+  },
+  voiceStepTitle: {
+    fontSize: 23,
+    lineHeight: 28,
+    color: TEXT,
+    fontFamily: "Inter_700Bold",
+  },
+  voiceStepSubtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: MUTED,
+    fontFamily: "Inter_400Regular",
+  },
   voiceCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -1957,17 +2375,36 @@ const s = StyleSheet.create({
     borderRadius: 16,
     padding: 18,
   },
+  voiceCardCompact: {
+    minHeight: 70,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    gap: 12,
+  },
   voiceCardSelected: { borderColor: ACCENT, borderWidth: 1.5 },
   voiceEmoji: { fontSize: 24 },
+  voiceEmojiCompact: { fontSize: 22 },
+  voiceCopy: { flex: 1, minWidth: 0 },
   voiceLabel: {
     fontSize: 15,
     color: TEXT,
     fontFamily: "Inter_600SemiBold",
     marginBottom: 2,
   },
+  voiceLabelCompact: {
+    fontSize: 14,
+    marginBottom: 1,
+  },
   voiceLabelSelected: { color: ACCENT2 },
   voiceDesc: {
     fontSize: 12,
+    color: MUTED,
+    fontFamily: "Inter_400Regular",
+  },
+  voiceDescCompact: {
+    fontSize: 11.5,
+    lineHeight: 15,
     color: MUTED,
     fontFamily: "Inter_400Regular",
   },
@@ -1993,6 +2430,12 @@ const s = StyleSheet.create({
     paddingHorizontal: 16,
     marginTop: 0,
   },
+  memoryRowCompact: {
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    gap: 12,
+  },
   memoryLabel: {
     fontSize: 15,
     color: TEXT,
@@ -2000,6 +2443,12 @@ const s = StyleSheet.create({
     marginBottom: 2,
   },
   memoryDesc: { fontSize: 12, color: MUTED, fontFamily: "Inter_400Regular" },
+  memoryDescCompact: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    color: MUTED,
+    fontFamily: "Inter_400Regular",
+  },
   toggle: {
     width: 48,
     height: 28,
@@ -2032,6 +2481,39 @@ const s = StyleSheet.create({
     color: "#a07070",
     fontFamily: "Inter_400Regular",
     lineHeight: 19,
+  },
+  clinicalCardCompact: {
+    backgroundColor: "#0e1a14",
+    borderWidth: 1,
+    borderColor: "#1a3028",
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    gap: 6,
+  },
+  clinicalCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  clinicalCardTitle: {
+    fontSize: 12.5,
+    color: TEXT,
+    fontFamily: "Inter_600SemiBold",
+  },
+  clinicalTextCompact: {
+    fontSize: 11.5,
+    color: "#a07070",
+    fontFamily: "Inter_400Regular",
+    lineHeight: 16,
+  },
+  clinicalCheckText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: MUTED,
+    lineHeight: 17,
+    fontFamily: "Inter_400Regular",
+    paddingBottom: 1,
   },
 
   breathScreen: {

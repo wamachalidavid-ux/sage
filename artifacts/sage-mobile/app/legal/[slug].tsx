@@ -50,9 +50,6 @@ export default function LegalDocumentScreen() {
           <Text style={[styles.title, { color: colors.foreground, fontFamily: "Inter_700Bold" }]}>
             {doc.title}
           </Text>
-          <Text style={[styles.updated, { color: colors.primary, fontFamily: "Inter_500Medium" }]}>
-            Updated {doc.updatedAt}
-          </Text>
           <Text style={[styles.intro, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
             {doc.intro}
           </Text>
@@ -94,7 +91,6 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 18 },
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 14 },
   title: { fontSize: 24 },
-  updated: { fontSize: 13 },
   intro: { fontSize: 15, lineHeight: 23, marginBottom: 4 },
   section: {
     borderWidth: 1,

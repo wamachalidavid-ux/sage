@@ -37,6 +37,7 @@ function LockScreen({
   const [pin, setPin] = useState("");
   const [error, setError] = useState(false);
   const [shaking, setShaking] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (lockType === "biometric") {
@@ -56,16 +57,29 @@ function LockScreen({
       setError(false);
       return;
     }
+    if (submitting || pin.length >= pinLength) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const next = pin + String(key);
-    setPin(next);
-    if (next.length === pinLength) {
-      const ok = await unlock(next);
-      if (!ok) {
-        setError(true);
-        setShaking(true);
-        setTimeout(() => { setPin(""); setShaking(false); setError(false); }, 700);
-      }
+    setPin((current) =>
+      current.length >= pinLength ? current : current + String(key)
+    );
+    setError(false);
+  }
+
+  async function submitPin() {
+    if (pin.length !== pinLength || submitting) return;
+
+    setSubmitting(true);
+    const ok = await unlock(pin);
+    setSubmitting(false);
+
+    if (!ok) {
+      setError(true);
+      setShaking(true);
+      setTimeout(() => {
+        setPin("");
+        setShaking(false);
+        setError(false);
+      }, 700);
     }
   }
 
@@ -135,6 +149,34 @@ function LockScreen({
               </Pressable>
             ))}
           </View>
+
+          <Pressable
+            onPress={submitPin}
+            disabled={pin.length !== pinLength || submitting}
+            style={({ pressed }) => [
+              styles.unlockBtn,
+              {
+                backgroundColor:
+                  pin.length === pinLength && !submitting ? colors.primary : colors.muted,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.unlockBtnTxt,
+                {
+                  color:
+                    pin.length === pinLength && !submitting
+                      ? "#fff"
+                      : colors.mutedForeground,
+                  fontFamily: "Inter_600SemiBold",
+                },
+              ]}
+            >
+              {submitting ? "Checking..." : "OK"}
+            </Text>
+          </Pressable>
         </>
       )}
 
@@ -199,6 +241,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   padKeyTxt: { fontSize: 24 },
+  unlockBtn: {
+    width: 260,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 15,
+    borderRadius: 18,
+    marginTop: 4,
+  },
+  unlockBtnTxt: { fontSize: 16 },
   bioBtn: {
     flexDirection: "row",
     alignItems: "center",

@@ -16,7 +16,13 @@
     "ios": {
       "supportsTablet": false,
       "infoPlist": {
-        "UIBackgroundModes": ["audio"]
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "NSMicrophoneUsageDescription": "Sage uses the microphone only when you choose to record an audio journal.",
+        "NSPhotoLibraryUsageDescription": "Sage uses your photo library only when you choose a profile photo.",
+        "NSFaceIDUsageDescription": "Sage uses Face ID or device biometrics only when you enable app lock.",
+        "NSUserNotificationsUsageDescription": "Sage uses notifications only when you turn on mindful reminders."
       }
     },
     "android": {
@@ -28,9 +34,7 @@
         "backgroundColor": "#061a14"
       },
       "permissions": [
-        "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.VIBRATE",
-        "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE"
@@ -66,11 +70,11 @@
       "typedRoutes": true,
       "reactCompiler": true
     },
+    "owner": "wamachali",
     "extra": {
       "eas": {
-        "projectId": "19860e37-a6ca-41b8-a7ac-fa6c2ef41499"
+        "projectId": "ac1f1a2e-f312-4a20-921d-d8aabd6ff396"
       }
-    },
-    "owner": "wamachali"
+    }
   }
 }

@@ -16,7 +16,6 @@ import * as Notifications from "expo-notifications";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ThemeProvider } from "@/context/ThemeContext";
@@ -25,7 +24,8 @@ import { AppLockProvider } from "@/context/AppLockContext";
 import { AppLockGate } from "@/components/AppLockGate";
 import { OnboardingFlow } from "@/components/onboarding/OnboardingFlow";
 import { SplashIntro } from "@/components/SplashIntro";
-import { ONBOARDED_VALUE } from "@/store/useOnboardingStore";
+import { useOnboardingStore } from "@/store/useOnboardingStore";
+import { readOnboardedStatus, setOnboardedStatus, subscribeOnboardedStatus } from "@/utils/onboardingStatus";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -71,14 +71,14 @@ function AppGate() {
   const overlayOpacity = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    AsyncStorage.getItem("sage_onboarded").then((val) => {
-      setOnboarded(val === ONBOARDED_VALUE);
-    });
+    readOnboardedStatus().then(setOnboarded);
+    return subscribeOnboardedStatus(setOnboarded);
   }, []);
 
   const handleOnboardingComplete = () => {
     overlayOpacity.setValue(1);
-    AsyncStorage.setItem("sage_onboarded", ONBOARDED_VALUE);
+    void setOnboardedStatus(true);
+    useOnboardingStore.getState().resetAll();
     setOnboarded(true);
     setTimeout(() => {
       Animated.timing(overlayOpacity, {

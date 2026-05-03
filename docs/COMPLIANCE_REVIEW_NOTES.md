@@ -17,11 +17,11 @@ Current app behavior after the privacy refactor:
 - Android app-data backup is disabled in app config;
 - the AI companion still requires network-based processing when a user chooses to use it.
 
-## 3. Kenya-Specific Review Points
+## 3. Jurisdiction-Specific Review Points
 
-Before public launch in Kenya or to users located in Kenya, confirm the following with counsel:
+Before public launch in any target jurisdiction, confirm the following with counsel:
 
-1. Whether Sage must register as a data controller or processor under the Data Protection Act thresholds.
+1. Whether Sage must register as a data controller or processor under any applicable data protection thresholds.
 2. Whether the app's handling of wellbeing and mental-state information amounts to processing of sensitive personal data or health data.
 3. Whether the AI companion's off-device processing creates a cross-border transfer risk that requires additional contractual safeguards, express consent wording, or both.
 4. Whether local-only storage plus optional AI processing is described accurately enough in user-facing notices.
@@ -47,12 +47,6 @@ Recommended next steps:
 5. Review whether iOS backup exclusion is also needed for private media and records if a no-backup posture is required there.
 
 ## 6. Official Legal Sources Used For Drafting
-
-Kenya:
-- Data Protection Act, Kenya Law: https://new.kenyalaw.org/akn/ke/act/2019/24
-- Office of the Data Protection Commissioner: https://www.odpc.go.ke/
-- Data Protection laws overview, ODPC: https://www.odpc.go.ke/data-protection-laws-kenya/
-- Consumer Protection Act, Kenya Law: https://new.kenyalaw.org/akn/ke/act/2012/46/eng%402022-12-31
 
 International:
 - GDPR official text, EUR-Lex: https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679

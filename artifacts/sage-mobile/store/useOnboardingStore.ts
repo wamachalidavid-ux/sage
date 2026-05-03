@@ -54,33 +54,33 @@ export interface OnboardingState {
   setMemoryOptIn: (v: boolean) => void;
   setAgreedToClinicalDisclaimer: (v: boolean) => void;
   complete: (onComplete: () => void) => Promise<void>;
+  resetAll: () => void;
 }
 
-export const useOnboardingStore = create<OnboardingState>((set, get) => ({
+const initialState = {
   step: 1,
-
   email: "",
   userId: "",
   authSent: false,
-
-  selectedValues: [],
-
+  selectedValues: [] as string[],
   pin: "",
   pinConfirm: "",
-  pinPhase: "enter",
-  masterKey: null,
+  pinPhase: "enter" as const,
+  masterKey: null as CryptoKey | null,
   biometricEnabled: false,
   agreedToCryptoWarning: false,
   isDerivingKey: false,
-
-  habitAnchor: "",
+  habitAnchor: "" as HabitAnchor,
   dndStart: "22:00",
   dndEnd: "07:00",
-
-  sageVoice: "gentle",
+  sageVoice: "gentle" as SageVoice,
   memoryOptIn: false,
   agreedToClinicalDisclaimer: false,
-  clinicalConsentTimestamp: null,
+  clinicalConsentTimestamp: null as string | null,
+};
+
+export const useOnboardingStore = create<OnboardingState>((set, get) => ({
+  ...initialState,
 
   nextStep: () => set((s) => ({ step: s.step + 1 })),
   prevStep: () => set((s) => ({ step: Math.max(1, s.step - 1) })),
@@ -151,6 +151,7 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
     ]);
     onComplete();
   },
+  resetAll: () => set({ ...initialState }),
 }));
 
 export async function deriveMasterKey(
